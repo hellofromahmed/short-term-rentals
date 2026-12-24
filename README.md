@@ -2,7 +2,7 @@
 
 A host who lists one property on several sites can get double-booked. This app imports the iCal feeds, detects overlapping bookings and sends an email. It is built with Laravel and queues. See [PLAN.md](PLAN.md) for the scope.
 
-**Status:** project setup. The features above are not built yet.
+**Status:** early development. You can add properties and feeds and import their bookings by command. Overlap detection, email and scheduled syncing are not built yet.
 
 ## Run it locally
 
@@ -83,6 +83,34 @@ vendor/bin/sail artisan boost:update --no-discover
 - custom executable paths
 
 Use only fake data locally, because Boost's database and log tools put rows and logs into agent context.
+
+## Usage
+
+With the stack running and the database migrated, add a property, give it a feed and import the bookings.
+
+```bash
+vendor/bin/sail artisan property:add "Sea View Flat" Europe/Athens   # prints the property ID
+vendor/bin/sail artisan feed:add 1                                   # 1 is the property ID; asks for the URL
+vendor/bin/sail artisan feed:sync 1                                  # 1 is the feed ID; omit it to sync all feeds
+```
+
+A feed URL is a secret, so `feed:add` asks for it at a hidden prompt. Do not put it on the command line. It must start with `http://` or `https://`, for example `https://calendar.example.com/sea-view.ics`.
+
+The command also reads the URL from standard input. If you use a file, keep it outside the repository and delete it afterwards:
+
+```bash
+vendor/bin/sail artisan feed:add 1 < ~/feed-url.txt
+rm ~/feed-url.txt
+```
+
+Nothing syncs on its own yet, so run `feed:sync` when you want fresh bookings. A failed sync keeps the existing bookings.
+
+Limits:
+
+- **Only add links you trust.** The app does not yet block links to internal addresses, such as your database, Redis or private network ([#5](https://github.com/hellofromahmed/short-term-rentals/issues/5)).
+- Redirects are not followed, so use the final URL of the feed.
+- A feed larger than 1 MiB is refused.
+- A feed cannot be edited or removed yet.
 
 ## Checks
 
