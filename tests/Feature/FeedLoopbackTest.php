@@ -109,7 +109,11 @@ class FeedLoopbackTest extends TestCase
     {
         $checks = 0;
         $this->permit(function (string $ip) use (&$checks, $late): bool {
-            return ++$checks === 1 ?: $late();
+            if (++$checks === 1) {
+                return true;
+            }
+
+            return $late();
         });
 
         $this->assertFetchFails('/calendar.ics', 'The feed could not be downloaded.');

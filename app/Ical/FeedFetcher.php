@@ -194,11 +194,12 @@ class FeedFetcher
 
     /**
      * An ASCII DNS name. A last label that is a number is refused, because cURL and others read
-     * such hosts (`2130706433`, `127.1`, `0x7f.1`) as IPv4 addresses.
+     * such hosts (`2130706433`, `127.1`, `0x7f.1`) as IPv4 addresses. A leading hyphen is refused,
+     * because CURLOPT_RESOLVE reads such an entry as a removal, and cURL would resolve the name itself.
      */
     private function isHostName(#[\SensitiveParameter] string $host): bool
     {
-        if (strlen($host) > 253 || preg_match('/^[a-z0-9_-]{1,63}(\.[a-z0-9_-]{1,63})*$/D', $host) !== 1) {
+        if (strlen($host) > 253 || preg_match('/^(?!-)[a-z0-9_-]{1,63}(\.[a-z0-9_-]{1,63})*$/D', $host) !== 1) {
             return false;
         }
 

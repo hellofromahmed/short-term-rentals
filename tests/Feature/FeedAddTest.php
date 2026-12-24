@@ -157,6 +157,7 @@ class FeedAddTest extends TestCase
     public static function linksThatCouldNeverSync(): array
     {
         return [
+            'leading hyphen' => ['http://-a.example.test/url-marker.ics'],
             'login' => ['https://user:password@calendar.example.test/url-marker.ics'],
             'port' => ['https://calendar.example.test:8443/url-marker.ics'],
             'port 0' => ['https://calendar.example.test:0/url-marker.ics'],

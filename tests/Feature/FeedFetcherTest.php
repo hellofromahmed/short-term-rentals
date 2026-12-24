@@ -256,6 +256,7 @@ class FeedFetcherTest extends TestCase
     public static function refusedTargets(): array
     {
         return self::named([
+            'http://-a.example.test/',
             'ftp://calendar.example.test/feed.ics',
             'file:///etc/passwd',
             'gopher://calendar.example.test/',
@@ -415,6 +416,16 @@ class FeedFetcherTest extends TestCase
         $this->assertFetchFails(self::URL, FeedFetcher::NOT_ALLOWED);
 
         $this->assertSame([self::URL], array_column($this->sent, 'url'));
+    }
+
+    public function test_a_redirect_response_gets_the_size_limit(): void
+    {
+        $body = str_repeat('a', CalendarParser::MAX_BYTES + 1);
+        $this->serve([self::URL => Http::response($body, 302, ['Location' => '/next'])]);
+
+        $this->assertFetchFails(self::URL, self::TOO_LARGE);
+
+        $this->assertCount(1, $this->sent);
     }
 
     public function test_the_second_hop_gets_the_size_limit(): void
