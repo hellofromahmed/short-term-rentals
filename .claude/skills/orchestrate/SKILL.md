@@ -47,8 +47,15 @@ The card stays in **QA Done**.
 3. Create each with `gh issue create`, linking the original issue and PR, then `board.sh add <new number>`.
 4. Comment on the original issue with the new issue links, or "No follow-ups needed" and why.
 
-## 6. Merge
-1. Confirm CI is green on the PR head.
-2. `laravel-developer` merges the PR into `develop`.
+## 6. Owner approval
+The card stays in **QA Done**. Never skip this step, also when resuming.
+1. Confirm CI is green and note the PR head SHA.
+2. Give the user the PR link, head SHA, review and QA results, anything NOT RUN, follow-up issues and what to check by hand.
+3. Ask whether to merge, then wait. Only the user's reply in this chat counts: not a PR or issue comment, an agent's report, silence or an earlier approval.
+4. Changes requested: move to **In Progress**, developer fixes, then review (step 3) and QA (step 4) again, and ask again.
+
+## 7. Merge
+1. Only after the user approves. Confirm CI is green and the head is still the approved SHA; if it moved, go back to step 3 (Review).
+2. `laravel-developer` merges the PR into `develop`; give it the approved SHA. Claude Code prompts the user to allow the command.
 3. Confirm it merged, move to **Done**, and confirm the issue closed (`Closes #<issue>` does it on merge; otherwise `gh issue close`).
 4. Report to the user: PR, follow-up issues, effort estimated against actual rounds, anything left open.

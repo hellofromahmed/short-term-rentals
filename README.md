@@ -123,8 +123,10 @@ Every new issue lands in **Needs Grooming**, however it was created. After that 
 | Review In Progress | The code reviewer (and security) post a verdict on the PR. Changes requested goes back to In Progress |
 | Ready for QA | Review approved |
 | QA In Progress | QA runs the test plan and posts results on the PR. Rejected goes back to In Progress, then through review again |
-| QA Done | PR marked ready. Follow-up issues are opened from review and QA comments |
+| QA Done | PR marked ready. Follow-up issues are opened from review and QA comments. **The orchestrator waits for the owner to check and approve the merge** |
 | Done | Merged into `develop` and the issue closed |
+
+Approve the merge by replying in the Claude Code chat. Claude Code also asks for permission before running `gh pr merge` (`.claude/settings.json`).
 
 After three failed rounds in any loop, the orchestrator stops and asks the owner.
 
