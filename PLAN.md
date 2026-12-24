@@ -38,8 +38,3 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 | 3 Conflicts | Detection, events, queued email | One email per new conflict, even if a job runs twice | Events, idempotency, transactions | 4-6 |
 | 4 Production | Horizon, batches, rate limit per host, logs, SSRF protection | 500 fake feeds sync and you can explain the numbers | Scaling and observability | 4-6 |
 | 5 Publish | JSON API, README, licence, release | A stranger can run it from the README | Documentation | 3-4 |
-
-## How we work
-I write the code. The coach explains, asks questions and reviews.
-Each phase ends with a short review and 3 interview questions.
-Note every mistake caught in AI-suggested code: these are interview examples.
