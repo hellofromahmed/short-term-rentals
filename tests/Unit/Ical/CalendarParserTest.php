@@ -322,6 +322,7 @@ class CalendarParserTest extends TestCase
         $longLine = 'The feed has a line longer than 64 KiB.';
         $nested = 'The feed has an event inside another component.';
         $half = str_repeat('x', 33_000);
+        $quotedPrintable = 'The feed uses quoted-printable encoding, which is not supported.';
 
         return [
             'empty' => ['', 'The feed is empty.'],
@@ -342,6 +343,31 @@ class CalendarParserTest extends TestCase
             'long folded line' => [self::calendar("X-A:{$half}\n {$half}"), $longLine],
             'long line folded with a tab' => [self::calendar("X-A:{$half}\n\t{$half}"), $longLine],
             'long line folded over a blank line' => [self::calendar("X-A:{$half}\n\n {$half}"), $longLine],
+            'too many semicolons' => [
+                self::withSemicolons(20_001), 'The feed has more than 20,000 semicolons.',
+            ],
+            'quoted-printable hiding an event' => [
+                self::calendar(
+                    self::vevent('UID:a', 'DTSTART:20270120', 'SUMMARY;ENCODING=QUOTED-PRINTABLE:abc='),
+                    "BEGIN:VEVENT=\nUID:b=\nDTSTART:20270201\nEND:VEVENT",
+                ),
+                $quotedPrintable,
+            ],
+            'quoted-printable hiding an end date' => [
+                self::calendar(self::vevent(
+                    'UID:a',
+                    'DTSTART:20270120',
+                    'SUMMARY;ENCODING=QUOTED-PRINTABLE:abc=',
+                    'DTEND:20270125',
+                )),
+                $quotedPrintable,
+            ],
+            'quoted-printable without a parameter name' => [
+                self::calendar(self::vevent('UID:a', 'SUMMARY;QUOTED-PRINTABLE:abc')), $quotedPrintable,
+            ],
+            'quoted-printable in lowercase on the calendar' => [
+                self::calendar('x-a;encoding="quoted-printable":abc', $event), $quotedPrintable,
+            ],
             'too many events' => [
                 self::calendar(...array_fill(0, 2_001, self::vevent('UID:a'))),
                 'The feed has more than 2,000 events.',
@@ -379,6 +405,7 @@ class CalendarParserTest extends TestCase
             'lines without a final newline' => [rtrim(self::withLines(30_000))],
             'line length' => [self::calendar(self::lineOf(65_536))],
             'folded line length' => [self::calendar("X-A:{$fold}\n {$fold}")],
+            'semicolons' => [self::withSemicolons(20_000)],
             'events' => [self::calendar(...array_fill(0, 2_000, self::vevent('UID:a')))],
             'timezones' => [self::calendar(...array_fill(0, 50, "BEGIN:VTIMEZONE\nTZID:a\nEND:VTIMEZONE"))],
             'byte order mark' => ["\xEF\xBB\xBF".$good],
@@ -392,6 +419,16 @@ class CalendarParserTest extends TestCase
     private static function lineOf(int $bytes): string
     {
         return 'X-A:'.str_repeat('x', $bytes - 4);
+    }
+
+    /**
+     * A valid calendar with this many semicolons, each starting a parameter.
+     */
+    private static function withSemicolons(int $count): string
+    {
+        $lines = array_fill(0, intdiv($count, 10), 'X-A'.str_repeat(';B=c', 10).':1');
+
+        return self::calendar(...$lines, ...array_fill(0, $count % 10, 'X-A;B=c:1'));
     }
 
     /**

@@ -25,6 +25,12 @@ class CalendarParser
 
     public const MAX_UNFOLDED_LINE_BYTES = 65_536;
 
+    /**
+     * sabre builds an object for every parameter, and each starts with a semicolon. Without a cap, a
+     * file within the other limits can exhaust a 128 MB memory limit.
+     */
+    public const MAX_SEMICOLONS = 20_000;
+
     public const MAX_EVENTS = 2_000;
 
     public const MAX_TIMEZONES = 50;
@@ -54,8 +60,11 @@ class CalendarParser
         try {
             $calendar = $this->read($this->checkText($contents));
             $this->checkComponents($calendar);
+            $parsed = $this->resolveEvents($calendar, $propertyTimezone);
+            // The document refers back to itself, so free it now instead of at the next collection.
+            $calendar->destroy();
 
-            return $this->resolveEvents($calendar, $propertyTimezone);
+            return $parsed;
         } catch (FeedImportException $exception) {
             throw $exception;
         } catch (Throwable) {
@@ -87,6 +96,10 @@ class CalendarParser
 
         if ($lineCount > self::MAX_LINES) {
             throw new FeedImportException('The feed has more than 30,000 lines.');
+        }
+
+        if (substr_count($contents, ';') > self::MAX_SEMICOLONS) {
+            throw new FeedImportException('The feed has more than 20,000 semicolons.');
         }
 
         $this->checkLines(explode("\n", $contents));
@@ -167,7 +180,8 @@ class CalendarParser
 
     private function read(#[\SensitiveParameter] string $contents): VCalendar
     {
-        $calendar = Reader::read($contents, Reader::OPTION_FORGIVING);
+        $parser = new StrictMimeDirParser($contents, Reader::OPTION_FORGIVING);
+        $calendar = $parser->parse();
 
         if (! $calendar instanceof VCalendar) {
             throw new FeedImportException('The feed could not be read as a calendar.');
