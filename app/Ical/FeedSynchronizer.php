@@ -1,0 +1,70 @@
+<?php
+
+namespace App\Ical;
+
+use App\Models\Feed;
+use Illuminate\Support\Facades\Log;
+use Throwable;
+
+/**
+ * Downloads one feed, imports it and records a failure on the feed row. This is the one place
+ * where errors are stripped of secrets, so it only ever throws a FeedImportException.
+ *
+ * On success the importer writes the feed row through its own instance, so refresh `$feed`.
+ * Do not call it inside a transaction: the importer's retries need to own theirs.
+ */
+class FeedSynchronizer
+{
+    public function __construct(private FeedFetcher $fetcher, private FeedImporter $importer)
+    {
+        //
+    }
+
+    /**
+     * @throws FeedImportException
+     */
+    public function sync(Feed $feed): ImportResult
+    {
+        try {
+            // The contents are never held in a variable, only passed as a sensitive parameter.
+            return $this->importer->import($feed, $this->fetcher->fetch($feed->url));
+        } catch (FeedImportException $exception) {
+            $failure = $exception;
+        } catch (Throwable $exception) {
+            $this->logFailure('Feed sync failed.', $feed, $exception);
+            $failure = new FeedImportException(
+                'The sync failed because of an unexpected error.',
+                FeedImportException::UNEXPECTED_FAILURE,
+            );
+        }
+
+        $this->recordFailure($feed, $failure);
+
+        throw $failure;
+    }
+
+    /**
+     * `last_synced_at` is left alone, so it keeps the time of the last successful sync.
+     */
+    private function recordFailure(Feed $feed, FeedImportException $failure): void
+    {
+        try {
+            $feed->update(['last_error' => $failure->getMessage()]);
+        } catch (Throwable $exception) {
+            $this->logFailure('Saving the feed error failed.', $feed, $exception);
+        }
+    }
+
+    /**
+     * Never the message or the object: either can hold the URL or feed text.
+     */
+    private function logFailure(string $message, Feed $feed, Throwable $exception): void
+    {
+        Log::error($message, [
+            'feed_id' => $feed->id,
+            'exception' => $exception::class,
+            'file' => $exception->getFile(),
+            'line' => $exception->getLine(),
+        ]);
+    }
+}

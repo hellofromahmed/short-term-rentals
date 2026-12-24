@@ -1,0 +1,395 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Ical\FeedImporter;
+use App\Ical\FeedImportException;
+use App\Ical\FeedSynchronizer;
+use App\Ical\ImportResult;
+use App\Models\Booking;
+use App\Models\Feed;
+use App\Models\Property;
+use Closure;
+use GuzzleHttp\Psr7\Response;
+use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
+use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Exceptions;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
+use PHPUnit\Framework\Attributes\DataProvider;
+use RuntimeException;
+use Tests\BuildsCalendars;
+use Tests\TestCase;
+
+class FeedSyncTest extends TestCase
+{
+    use BuildsCalendars;
+    use RefreshDatabase;
+
+    private const URL = 'https://calendar.example.test/url-marker.ics?s=1';
+
+    private const OTHER_URL = 'https://calendar.example.test/other.ics';
+
+    /** @var list<string> */
+    private array $logged = [];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->travelTo('2027-01-10 12:00:00');
+        Http::preventStrayRequests();
+        Event::listen(function (MessageLogged $event): void {
+            $this->logged[] = $event->message.' '.var_export($event->context, true);
+        });
+    }
+
+    public function test_syncs_one_feed_by_id_and_a_second_sync_changes_nothing(): void
+    {
+        Queue::fake();
+        $feed = $this->feed();
+        $this->feed(self::OTHER_URL);
+        Http::fake([self::URL => Http::response(file_get_contents(base_path('tests/Fixtures/ical/airbnb.ics')))]);
+
+        $this->artisan('feed:sync', ['feed' => (string) $feed->id])
+            ->expectsOutput('Feed 1 (Beach flat): 2 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.')
+            ->assertSuccessful();
+        $this->artisan('feed:sync', ['feed' => (string) $feed->id])
+            ->expectsOutput('Feed 1 (Beach flat): 0 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.')
+            ->assertSuccessful();
+
+        $this->assertSame(2, Booking::count());
+        $this->assertSame('2027-01-10 12:00:00', $feed->fresh()->last_synced_at->toDateTimeString());
+        Http::assertSentCount(2);
+        Http::assertSent(fn (Request $request): bool => $request->url() === self::URL
+            && $request->hasHeader('Accept-Encoding', 'identity'));
+        Queue::assertNothingPushed();
+    }
+
+    public function test_syncs_all_feeds_and_prints_the_import_notes(): void
+    {
+        $this->feed();
+        $this->feed(self::OTHER_URL);
+        Http::fake([
+            self::URL => Http::response(self::calendar()),
+            self::OTHER_URL => Http::response(self::calendar(
+                self::vevent('UID:a@example.test', 'DTSTART;TZID=Mars/Base:20270120T120000'),
+                self::stay('b@example.test', '20270210', '20270210'),
+            )),
+        ]);
+
+        $this->artisan('feed:sync')
+            ->expectsOutput('The calendar has no events, so no bookings were cancelled.')
+            ->expectsOutput('Feed 2 (Beach flat): 1 created, 0 updated, 0 cancelled, 0 reactivated, 1 events skipped.')
+            ->expectsOutput(
+                'Skipped events: 1 with unusable dates. '
+                    .'Events read in the property timezone because theirs is unknown: 1.',
+            )
+            ->assertSuccessful();
+    }
+
+    public function test_succeeds_when_there_are_no_feeds(): void
+    {
+        $this->artisan('feed:sync')
+            ->expectsOutput('There are no feeds yet.')
+            ->assertSuccessful();
+    }
+
+    #[DataProvider('unknownFeedIds')]
+    public function test_rejects_an_unknown_id_without_echoing_it(string $id): void
+    {
+        $this->feed();
+
+        $this->artisan('feed:sync', ['feed' => $id])
+            ->expectsOutput('No feed has that ID.')
+            ->doesntExpectOutputToContain('url-marker')
+            ->assertExitCode(1);
+
+        Http::assertNothingSent();
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function unknownFeedIds(): array
+    {
+        return [
+            'unknown number' => ['999'],
+            'number with a suffix' => ['1url-marker'],
+            'a URL' => [self::URL],
+        ];
+    }
+
+    /**
+     * @param  Closure(): mixed  $response
+     */
+    #[DataProvider('failingDownloads')]
+    public function test_a_failure_keeps_bookings_and_the_last_successful_sync(
+        Closure $response,
+        string $message,
+    ): void {
+        $feed = $this->feed();
+        $feed->update(['last_synced_at' => '2027-01-01 08:00:00']);
+        Booking::factory()->for($feed)->create(['starts_on' => '2027-02-01', 'ends_on' => '2027-02-03']);
+        $before = DB::table('bookings')->get()->all();
+        $this->feed(self::OTHER_URL);
+        Http::fake([
+            self::URL => $response(),
+            self::OTHER_URL => Http::response(self::calendar(self::stay('a@example.test', '20270120', '20270122'))),
+        ]);
+
+        $this->artisan('feed:sync')
+            ->expectsOutput("Feed 1 (Beach flat): {$message}")
+            ->expectsOutput('Feed 2 (Beach flat): 1 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.')
+            ->doesntExpectOutputToContain('url-marker')
+            ->assertExitCode(1);
+
+        $feed->refresh();
+        $this->assertSame($message, $feed->last_error);
+        $this->assertSame('2027-01-01 08:00:00', $feed->last_synced_at->toDateTimeString());
+        $this->assertEquals($before, DB::table('bookings')->where('feed_id', $feed->id)->get()->all());
+        Http::assertSentCount(2);
+    }
+
+    /**
+     * @return array<string, array{Closure, string}>
+     */
+    public static function failingDownloads(): array
+    {
+        $failed = 'The feed could not be downloaded.';
+        $status = fn (int $code): string => "The feed server answered with HTTP status {$code}.";
+
+        return [
+            'connection error' => [fn () => Http::failedConnection(), $failed],
+            'redirect' => [
+                fn () => Http::response('', 301, ['Location' => 'https://calendar.example.test/moved.ics']),
+                $status(301),
+            ],
+            'not found' => [fn () => Http::response('', 404), $status(404)],
+            'server error' => [fn () => Http::response('', 500), $status(500)],
+            'no content' => [fn () => Http::response('', 204), $status(204)],
+            'body over 1 MiB' => [
+                fn () => Http::response(str_repeat('a', 1_048_577)),
+                'The feed is larger than 1 MiB.',
+            ],
+            'empty body' => [fn () => Http::response(''), 'The feed is empty.'],
+        ];
+    }
+
+    public function test_accepts_a_body_of_exactly_1_mib(): void
+    {
+        $this->feed();
+        $stay = self::stay('a@example.test', '20270120', '20270122');
+        $padding = 1_048_576 - strlen(self::calendar($stay));
+        $lines = array_fill(0, 20, 'X-PAD:'.str_repeat('a', intdiv($padding, 20) - 7));
+        $lines[0] .= str_repeat('a', $padding % 20);
+        $body = self::calendar($stay, ...$lines);
+        $this->assertSame(1_048_576, strlen($body));
+        Http::fake([self::URL => Http::response($body)]);
+
+        $this->artisan('feed:sync')->assertSuccessful();
+
+        $this->assertSame(1, Booking::count());
+    }
+
+    public function test_configures_timeouts_and_refuses_redirects_and_decoding(): void
+    {
+        $this->feed();
+        $sent = [];
+        Http::fake([self::URL => function (Request $request, array $options) use (&$sent) {
+            $sent = $options;
+
+            return Http::response(self::calendar());
+        }]);
+
+        $this->artisan('feed:sync')->assertSuccessful();
+
+        $this->assertSame(5, $sent['connect_timeout']);
+        $this->assertSame(20, $sent['timeout']);
+        $this->assertFalse($sent['allow_redirects']);
+        $this->assertFalse($sent['decode_content']);
+        $this->assertArrayNotHasKey('stream', $sent);
+        $this->assertTrue($sent['verify'] ?? true);
+    }
+
+    #[DataProvider('downloadedSizes')]
+    public function test_aborts_the_download_only_past_1_mib(int $downloaded, bool $aborted, string $message): void
+    {
+        $feed = $this->feed();
+        $answer = null;
+        Http::fake([self::URL => function (Request $request, array $options) use ($downloaded, &$answer) {
+            $answer = $options['progress'](0, $downloaded, 0, 0);
+
+            // cURL fails the request when the callback does not return 0.
+            return Http::failedConnection()($request);
+        }]);
+
+        $this->artisan('feed:sync')->assertExitCode(1);
+
+        $this->assertSame($aborted, $answer !== 0);
+        $this->assertSame($message, $feed->fresh()->last_error);
+    }
+
+    /**
+     * @return array<string, array{int, bool, string}>
+     */
+    public static function downloadedSizes(): array
+    {
+        return [
+            'exactly 1 MiB' => [1_048_576, false, 'The feed could not be downloaded.'],
+            'one byte more' => [1_048_577, true, 'The feed is larger than 1 MiB.'],
+        ];
+    }
+
+    #[DataProvider('responseEncodings')]
+    public function test_accepts_only_unencoded_responses(string $header, string $value, bool $accepted): void
+    {
+        $feed = $this->feed();
+        Http::fake([self::URL => function (Request $request, array $options) use ($header, $value) {
+            $options['on_headers'](new Response(200, [$header => $value]));
+
+            return Http::response(self::calendar(self::stay('a@example.test', '20270120', '20270122')));
+        }]);
+
+        $this->artisan('feed:sync')->assertExitCode($accepted ? 0 : 1);
+
+        $this->assertSame($accepted ? 1 : 0, Booking::count());
+
+        if (! $accepted) {
+            $this->assertSame('The feed could not be downloaded.', $feed->fresh()->last_error);
+        }
+    }
+
+    /**
+     * @return array<string, array{string, string, bool}>
+     */
+    public static function responseEncodings(): array
+    {
+        return [
+            'chunked' => ['Transfer-Encoding', 'Chunked', true],
+            'identity content' => ['Content-Encoding', 'IDENTITY', true],
+            'gzip then chunked' => ['Transfer-Encoding', 'gzip, chunked', false],
+            'identity transfer' => ['Transfer-Encoding', 'identity', false],
+            'gzip content' => ['Content-Encoding', 'gzip', false],
+        ];
+    }
+
+    public function test_imports_with_no_transaction_of_its_own_open(): void
+    {
+        $this->feed();
+        Http::fake([self::URL => Http::response(self::calendar())]);
+        $testLevel = DB::transactionLevel();
+        $level = null;
+        $this->mock(FeedImporter::class)->shouldReceive('import')->once()
+            ->andReturnUsing(function () use (&$level): ImportResult {
+                $level = DB::transactionLevel();
+
+                return new ImportResult(0, 0, 0, 0, 0, false);
+            });
+
+        $this->artisan('feed:sync')->assertSuccessful();
+
+        $this->assertSame($testLevel, $level);
+    }
+
+    #[DataProvider('failuresHoldingSecrets')]
+    public function test_a_failure_leaks_neither_the_url_nor_the_feed_text(string $failure, string $message): void
+    {
+        $previous = ini_set('zend.exception_ignore_args', '0');
+        Exceptions::fake();
+        $feed = $this->feed();
+        $contents = self::calendar(self::stay('feed-marker@example.test', '20270120', '20270122'));
+        Http::fake([self::URL => match ($failure) {
+            'connection' => Http::failedConnection('cURL error for '.self::URL),
+            'parse' => Http::response("BEGIN:VCALENDAR\nfeed-marker\n"),
+            'unexpected' => Http::response($contents),
+        }]);
+        Booking::creating(fn () => throw new RuntimeException(self::URL.' '.$contents));
+
+        try {
+            $this->artisan('feed:sync')
+                ->expectsOutput("Feed 1 (Beach flat): {$message}")
+                ->doesntExpectOutputToContain('url-marker')
+                ->doesntExpectOutputToContain('feed-marker')
+                ->assertExitCode(1);
+
+            $this->travel(1)->minutes();
+
+            try {
+                app(FeedSynchronizer::class)->sync($feed);
+                $this->fail('The sync succeeded.');
+            } catch (FeedImportException $exception) {
+                $this->assertNull($exception->getPrevious());
+                $this->assertStringNotContainsString('url-marker', (string) $exception);
+                $this->assertStringNotContainsString('feed-marker', (string) $exception);
+            }
+        } finally {
+            ini_set('zend.exception_ignore_args', (string) $previous);
+        }
+
+        $this->assertSame($message, $feed->fresh()->last_error);
+        $this->assertStringNotContainsString('-marker', implode("\n", $this->logged));
+        $this->assertCount($failure === 'unexpected' ? 2 : 0, $this->logged);
+        app(ExceptionHandler::class)->assertNothingReported();
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function failuresHoldingSecrets(): array
+    {
+        return [
+            'connection' => ['connection', 'The feed could not be downloaded.'],
+            'parse' => ['parse', 'The feed is not exactly one complete calendar.'],
+            'unexpected' => ['unexpected', 'The sync failed because of an unexpected error.'],
+        ];
+    }
+
+    public function test_a_url_that_cannot_be_decrypted_fails_with_the_fixed_message(): void
+    {
+        $feed = $this->feed();
+        DB::table('feeds')->update(['url' => 'not-encrypted']);
+
+        $this->artisan('feed:sync')
+            ->expectsOutput('Feed 1 (Beach flat): The sync failed because of an unexpected error.')
+            ->assertExitCode(1);
+
+        $this->assertSame('The sync failed because of an unexpected error.', $feed->fresh()->last_error);
+        $this->assertStringContainsString('DecryptException', implode("\n", $this->logged));
+    }
+
+    public function test_a_failing_error_write_does_not_stop_the_other_feeds(): void
+    {
+        $broken = $this->feed();
+        $this->feed(self::OTHER_URL);
+        Http::fake([
+            self::URL => Http::response('', 500),
+            self::OTHER_URL => Http::response(self::calendar(self::stay('a@example.test', '20270120', '20270122'))),
+        ]);
+        Feed::updating(function (Feed $feed) use ($broken): void {
+            if ($feed->is($broken)) {
+                throw new RuntimeException('url-marker');
+            }
+        });
+
+        $this->artisan('feed:sync')
+            ->expectsOutput('Feed 1 (Beach flat): The feed server answered with HTTP status 500.')
+            ->expectsOutput('Feed 2 (Beach flat): 1 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.')
+            ->assertExitCode(1);
+
+        $this->assertSame(1, Booking::count());
+        $this->assertCount(1, $this->logged);
+        $this->assertStringNotContainsString('url-marker', $this->logged[0]);
+    }
+
+    private function feed(string $url = self::URL): Feed
+    {
+        return Feed::factory()
+            ->for(Property::factory()->state(['name' => 'Beach flat', 'timezone' => 'Europe/Athens']))
+            ->create(['url' => $url]);
+    }
+}
