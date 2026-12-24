@@ -19,12 +19,13 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 
 ## Data
 - properties: name, timezone
-- feeds: property_id, url (encrypted), last_synced_at, last_error, etag
-- bookings: feed_id, uid, starts_on, ends_on, cancelled_at; unique (feed_id, uid)
+- feeds: property_id, url (encrypted), url_hash (SHA-256 of the trimmed URL), last_synced_at, last_error, etag; unique (property_id, url_hash)
+- bookings: feed_id, uid, starts_on, ends_on (exclusive), cancelled_at; unique (feed_id, uid)
 - conflicts: booking_a_id, booking_b_id, notified_at, resolved_at
 
 ## Rules to get right
-- The end date is the checkout day: a checkout and a check-in on the same day is not a conflict.
+- The end date is the checkout day, so `ends_on` is exclusive: a checkout and a check-in on the same day is not a conflict.
+- A UID over 512 bytes is never truncated: the importer skips that event, records an app-defined message and imports the rest.
 - Importing the same feed twice changes nothing.
 - A failed or broken download must never delete bookings.
 - Feed URLs are secrets and user input: never commit real ones; block private network addresses (SSRF), including after redirects.
