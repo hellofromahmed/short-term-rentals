@@ -52,7 +52,6 @@ DB_PASSWORD=password
 QUEUE_CONNECTION=redis
 CACHE_STORE=redis
 REDIS_HOST=redis
-BOOST_BROWSER_LOGS_WATCHER=false
 ```
 
 Then start the stack and migrate the MySQL database. Data in an earlier SQLite database is not copied.
@@ -67,6 +66,23 @@ vendor/bin/sail artisan migrate
 ### Agent tooling
 
 [Laravel Boost](https://laravel.com/docs/boost) provides the guidelines in `CLAUDE.md` and an MCP server (`.mcp.json`). The server runs inside Sail, so start it with `vendor/bin/sail up -d` first.
+
+The guidelines block in `CLAUDE.md` is generated. Do not edit it: change the files in `.ai/guidelines/`, regenerate, and commit the result.
+
+```bash
+vendor/bin/sail artisan boost:update --no-discover
+```
+
+`config/boost.php` turns these off for every machine, whatever `.env` says:
+
+- project rules and the `record-rule` tool
+- the `tinker` and `browser-logs` tools
+- the browser logs watcher
+- the generated test-enforcement guideline
+- the `infer-conventions` skill
+- custom executable paths
+
+Use only fake data locally, because Boost's database and log tools put rows and logs into agent context.
 
 ## Checks
 
