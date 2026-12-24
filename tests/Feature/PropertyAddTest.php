@@ -23,6 +23,16 @@ class PropertyAddTest extends TestCase
         $this->assertSame(['Beach flat', 'Europe/Athens'], [$property->name, $property->timezone]);
     }
 
+    public function test_accepts_a_name_of_255_characters(): void
+    {
+        $name = str_repeat('a', 255);
+
+        $this->artisan('property:add', ['name' => $name, 'timezone' => 'Europe/Athens'])
+            ->assertSuccessful();
+
+        $this->assertSame($name, Property::sole()->name);
+    }
+
     #[DataProvider('invalidInput')]
     public function test_invalid_input_creates_nothing(string $name, string $timezone): void
     {

@@ -96,9 +96,10 @@ vendor/bin/sail artisan feed:sync 1                                  # 1 is the 
 
 A feed URL is a secret, so `feed:add` asks for it at a hidden prompt. Do not put it on the command line. It must start with `http://` or `https://`, for example `https://calendar.example.com/sea-view.ics`.
 
-The command also reads the URL from standard input. If you use a file, keep it outside the repository and delete it afterwards:
+The command also reads the URL from standard input. If you use a file, keep it outside the repository and delete it afterwards. Create it with an editor, never with `echo URL > file`, which puts the URL in your shell history. `umask 077` keeps the new file private to you:
 
 ```bash
+(umask 077 && nano ~/feed-url.txt)                   # paste the URL, save and exit
 vendor/bin/sail artisan feed:add 1 < ~/feed-url.txt
 rm ~/feed-url.txt
 ```

@@ -92,6 +92,28 @@ class FeedSyncTest extends TestCase
             ->assertSuccessful();
     }
 
+    #[DataProvider('markupNameOutcomes')]
+    public function test_prints_console_markup_in_a_property_name_literally(int $status, string $outcome): void
+    {
+        $feed = $this->feed();
+        $feed->property->update(['name' => 'Beach <info>flat</info>']);
+        Http::fake([self::URL => Http::response(self::calendar(), $status)]);
+
+        $this->artisan('feed:sync')
+            ->expectsOutput("Feed {$feed->id} (Beach <info>flat</info>): {$outcome}");
+    }
+
+    /**
+     * @return array<string, array{int, string}>
+     */
+    public static function markupNameOutcomes(): array
+    {
+        return [
+            'success' => [200, '0 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.'],
+            'failure' => [500, 'The feed server answered with HTTP status 500.'],
+        ];
+    }
+
     public function test_succeeds_when_there_are_no_feeds(): void
     {
         $this->artisan('feed:sync')

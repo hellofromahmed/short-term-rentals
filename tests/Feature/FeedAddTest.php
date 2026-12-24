@@ -89,6 +89,18 @@ class FeedAddTest extends TestCase
         ];
     }
 
+    public function test_accepts_a_url_of_2048_characters(): void
+    {
+        $property = Property::factory()->create();
+        $url = str_pad('https://calendar.example.test/', 2048, 'a');
+
+        $this->artisan('feed:add', ['property' => (string) $property->id])
+            ->expectsQuestion('Feed URL', $url)
+            ->assertSuccessful();
+
+        $this->assertSame($url, Feed::sole()->url);
+    }
+
     #[DataProvider('invalidUrls')]
     public function test_rejects_an_invalid_url_without_echoing_it(string $url, string $message): void
     {
