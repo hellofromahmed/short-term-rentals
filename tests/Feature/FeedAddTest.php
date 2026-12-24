@@ -10,6 +10,7 @@ use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Symfony\Component\Console\Input\ArrayInput;
@@ -42,7 +43,7 @@ class FeedAddTest extends TestCase
 
         $this->artisan('feed:add', ['property' => (string) $property->id])
             ->expectsQuestion('Feed URL', '  '.self::URL.' ')
-            ->expectsOutput('Feed 1 added.')
+            ->expectsOutputToContain('added.')
             ->assertSuccessful();
 
         $row = DB::table('feeds')->sole();
@@ -59,7 +60,7 @@ class FeedAddTest extends TestCase
         [$exitCode, $output] = $this->runWithStdin($property, self::URL."\n");
 
         $this->assertSame(0, $exitCode);
-        $this->assertStringContainsString('Feed 1 added.', $output);
+        $this->assertSame('Feed '.Feed::sole()->id.' added.', trim(Str::afterLast($output, '> ')));
         $this->assertStringNotContainsString('url-marker', $output);
         $this->assertSame(self::URL, Feed::sole()->url);
     }
@@ -123,11 +124,11 @@ class FeedAddTest extends TestCase
     #[DataProvider('unknownPropertyIds')]
     public function test_rejects_an_unknown_property_and_lists_the_existing_ones(string $id): void
     {
-        Property::factory()->create(['name' => 'Beach <flat>']);
+        $property = Property::factory()->create(['name' => 'Beach <flat>']);
 
         $this->artisan('feed:add', ['property' => $id])
             ->expectsOutput('No property has that ID.')
-            ->expectsOutput('  1  Beach <flat>')
+            ->expectsOutput("  {$property->id}  Beach <flat>")
             ->doesntExpectOutputToContain('url-marker')
             ->assertExitCode(1);
 

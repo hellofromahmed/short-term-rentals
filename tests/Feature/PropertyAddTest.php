@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\Property;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Artisan;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
@@ -13,11 +14,13 @@ class PropertyAddTest extends TestCase
 
     public function test_creates_a_property_and_prints_its_id(): void
     {
-        $this->artisan('property:add', ['name' => ' Beach flat ', 'timezone' => 'Europe/Athens'])
-            ->expectsOutput('Property 1 added.')
-            ->assertSuccessful();
+        $this->withoutMockingConsoleOutput();
+        $exitCode = Artisan::call('property:add', ['name' => ' Beach flat ', 'timezone' => 'Europe/Athens']);
 
-        $this->assertDatabaseHas('properties', ['id' => 1, 'name' => 'Beach flat', 'timezone' => 'Europe/Athens']);
+        $property = Property::sole();
+        $this->assertSame(0, $exitCode);
+        $this->assertSame("Property {$property->id} added.", trim(Artisan::output()));
+        $this->assertSame(['Beach flat', 'Europe/Athens'], [$property->name, $property->timezone]);
     }
 
     #[DataProvider('invalidInput')]

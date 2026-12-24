@@ -56,10 +56,10 @@ class FeedSyncTest extends TestCase
         Http::fake([self::URL => Http::response(file_get_contents(base_path('tests/Fixtures/ical/airbnb.ics')))]);
 
         $this->artisan('feed:sync', ['feed' => (string) $feed->id])
-            ->expectsOutput('Feed 1 (Beach flat): 2 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.')
+            ->expectsOutput("Feed {$feed->id} (Beach flat): 2 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.")
             ->assertSuccessful();
         $this->artisan('feed:sync', ['feed' => (string) $feed->id])
-            ->expectsOutput('Feed 1 (Beach flat): 0 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.')
+            ->expectsOutput("Feed {$feed->id} (Beach flat): 0 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.")
             ->assertSuccessful();
 
         $this->assertSame(2, Booking::count());
@@ -73,7 +73,7 @@ class FeedSyncTest extends TestCase
     public function test_syncs_all_feeds_and_prints_the_import_notes(): void
     {
         $this->feed();
-        $this->feed(self::OTHER_URL);
+        $other = $this->feed(self::OTHER_URL);
         Http::fake([
             self::URL => Http::response(self::calendar()),
             self::OTHER_URL => Http::response(self::calendar(
@@ -84,7 +84,7 @@ class FeedSyncTest extends TestCase
 
         $this->artisan('feed:sync')
             ->expectsOutput('The calendar has no events, so no bookings were cancelled.')
-            ->expectsOutput('Feed 2 (Beach flat): 1 created, 0 updated, 0 cancelled, 0 reactivated, 1 events skipped.')
+            ->expectsOutput("Feed {$other->id} (Beach flat): 1 created, 0 updated, 0 cancelled, 0 reactivated, 1 events skipped.")
             ->expectsOutput(
                 'Skipped events: 1 with unusable dates. '
                     .'Events read in the property timezone because theirs is unknown: 1.',
@@ -136,15 +136,15 @@ class FeedSyncTest extends TestCase
         $feed->update(['last_synced_at' => '2027-01-01 08:00:00']);
         Booking::factory()->for($feed)->create(['starts_on' => '2027-02-01', 'ends_on' => '2027-02-03']);
         $before = DB::table('bookings')->get()->all();
-        $this->feed(self::OTHER_URL);
+        $other = $this->feed(self::OTHER_URL);
         Http::fake([
             self::URL => $response(),
             self::OTHER_URL => Http::response(self::calendar(self::stay('a@example.test', '20270120', '20270122'))),
         ]);
 
         $this->artisan('feed:sync')
-            ->expectsOutput("Feed 1 (Beach flat): {$message}")
-            ->expectsOutput('Feed 2 (Beach flat): 1 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.')
+            ->expectsOutput("Feed {$feed->id} (Beach flat): {$message}")
+            ->expectsOutput("Feed {$other->id} (Beach flat): 1 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.")
             ->doesntExpectOutputToContain('url-marker')
             ->assertExitCode(1);
 
@@ -312,7 +312,7 @@ class FeedSyncTest extends TestCase
 
         try {
             $this->artisan('feed:sync')
-                ->expectsOutput("Feed 1 (Beach flat): {$message}")
+                ->expectsOutput("Feed {$feed->id} (Beach flat): {$message}")
                 ->doesntExpectOutputToContain('url-marker')
                 ->doesntExpectOutputToContain('feed-marker')
                 ->assertExitCode(1);
@@ -355,7 +355,7 @@ class FeedSyncTest extends TestCase
         DB::table('feeds')->update(['url' => 'not-encrypted']);
 
         $this->artisan('feed:sync')
-            ->expectsOutput('Feed 1 (Beach flat): The sync failed because of an unexpected error.')
+            ->expectsOutput("Feed {$feed->id} (Beach flat): The sync failed because of an unexpected error.")
             ->assertExitCode(1);
 
         $this->assertSame('The sync failed because of an unexpected error.', $feed->fresh()->last_error);
@@ -364,21 +364,21 @@ class FeedSyncTest extends TestCase
 
     public function test_a_failing_error_write_does_not_stop_the_other_feeds(): void
     {
-        $broken = $this->feed();
-        $this->feed(self::OTHER_URL);
+        $feed = $this->feed();
+        $other = $this->feed(self::OTHER_URL);
         Http::fake([
             self::URL => Http::response('', 500),
             self::OTHER_URL => Http::response(self::calendar(self::stay('a@example.test', '20270120', '20270122'))),
         ]);
-        Feed::updating(function (Feed $feed) use ($broken): void {
-            if ($feed->is($broken)) {
+        Feed::updating(function (Feed $saving) use ($feed): void {
+            if ($saving->is($feed)) {
                 throw new RuntimeException('url-marker');
             }
         });
 
         $this->artisan('feed:sync')
-            ->expectsOutput('Feed 1 (Beach flat): The feed server answered with HTTP status 500.')
-            ->expectsOutput('Feed 2 (Beach flat): 1 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.')
+            ->expectsOutput("Feed {$feed->id} (Beach flat): The feed server answered with HTTP status 500.")
+            ->expectsOutput("Feed {$other->id} (Beach flat): 1 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.")
             ->assertExitCode(1);
 
         $this->assertSame(1, Booking::count());
