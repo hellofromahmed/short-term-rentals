@@ -56,10 +56,16 @@ class FeedSyncTest extends TestCase
         Http::fake([self::URL => Http::response(file_get_contents(base_path('tests/Fixtures/ical/airbnb.ics')))]);
 
         $this->artisan('feed:sync', ['feed' => (string) $feed->id])
-            ->expectsOutput("Feed {$feed->id} (Beach flat): 2 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.")
+            ->expectsOutput(
+                "Feed {$feed->id} (Beach flat): "
+                    .'2 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.',
+            )
             ->assertSuccessful();
         $this->artisan('feed:sync', ['feed' => (string) $feed->id])
-            ->expectsOutput("Feed {$feed->id} (Beach flat): 0 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.")
+            ->expectsOutput(
+                "Feed {$feed->id} (Beach flat): "
+                    .'0 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.',
+            )
             ->assertSuccessful();
 
         $this->assertSame(2, Booking::count());
@@ -84,7 +90,10 @@ class FeedSyncTest extends TestCase
 
         $this->artisan('feed:sync')
             ->expectsOutput('The calendar has no events, so no bookings were cancelled.')
-            ->expectsOutput("Feed {$other->id} (Beach flat): 1 created, 0 updated, 0 cancelled, 0 reactivated, 1 events skipped.")
+            ->expectsOutput(
+                "Feed {$other->id} (Beach flat): "
+                    .'1 created, 0 updated, 0 cancelled, 0 reactivated, 1 events skipped.',
+            )
             ->expectsOutput(
                 'Skipped events: 1 with unusable dates. '
                     .'Events read in the property timezone because theirs is unknown: 1.',
@@ -166,7 +175,10 @@ class FeedSyncTest extends TestCase
 
         $this->artisan('feed:sync')
             ->expectsOutput("Feed {$feed->id} (Beach flat): {$message}")
-            ->expectsOutput("Feed {$other->id} (Beach flat): 1 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.")
+            ->expectsOutput(
+                "Feed {$other->id} (Beach flat): "
+                    .'1 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.',
+            )
             ->doesntExpectOutputToContain('url-marker')
             ->assertExitCode(1);
 
@@ -400,7 +412,10 @@ class FeedSyncTest extends TestCase
 
         $this->artisan('feed:sync')
             ->expectsOutput("Feed {$feed->id} (Beach flat): The feed server answered with HTTP status 500.")
-            ->expectsOutput("Feed {$other->id} (Beach flat): 1 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.")
+            ->expectsOutput(
+                "Feed {$other->id} (Beach flat): "
+                    .'1 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.',
+            )
             ->assertExitCode(1);
 
         $this->assertSame(1, Booking::count());

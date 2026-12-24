@@ -5,6 +5,8 @@ namespace Tests\Feature;
 use App\Console\Commands\FeedAdd;
 use App\Models\Feed;
 use App\Models\Property;
+use Closure;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\DB;
@@ -136,11 +138,11 @@ class FeedAddTest extends TestCase
     #[DataProvider('unknownPropertyIds')]
     public function test_rejects_an_unknown_property_and_lists_the_existing_ones(string $id): void
     {
-        $property = Property::factory()->create(['name' => 'Beach <flat>']);
+        $property = Property::factory()->create(['name' => 'Beach <error>x</error>']);
 
         $this->artisan('feed:add', ['property' => $id])
             ->expectsOutput('No property has that ID.')
-            ->expectsOutput("  {$property->id}  Beach <flat>")
+            ->expectsOutput("  {$property->id}  Beach <error>x</error>")
             ->doesntExpectOutputToContain('url-marker')
             ->assertExitCode(1);
 
@@ -193,11 +195,12 @@ class FeedAddTest extends TestCase
         $this->assertSame(1, $other->feeds()->count());
     }
 
-    public function test_an_unexpected_error_prints_and_logs_no_secret(): void
+    #[DataProvider('unexpectedErrors')]
+    public function test_an_unexpected_error_prints_and_logs_no_secret(Closure $fail, string $class): void
     {
         $previous = ini_set('zend.exception_ignore_args', '0');
         $property = Property::factory()->create();
-        Feed::creating(fn () => throw new RuntimeException('Failed for '.self::URL));
+        Feed::creating($fail);
 
         try {
             $this->artisan('feed:add', ['property' => (string) $property->id])
@@ -210,8 +213,26 @@ class FeedAddTest extends TestCase
         }
 
         $this->assertCount(1, $this->logged);
-        $this->assertStringContainsString('RuntimeException', $this->logged[0]);
+        $this->assertStringContainsString(class_basename($class), $this->logged[0]);
         $this->assertStringNotContainsString('url-marker', $this->logged[0]);
+    }
+
+    /**
+     * @return array<string, array{Closure, class-string}>
+     */
+    public static function unexpectedErrors(): array
+    {
+        return [
+            'any error' => [
+                fn () => throw new RuntimeException('Failed for '.self::URL),
+                RuntimeException::class,
+            ],
+            // A real failed query, whose message holds the URL, thrown from within create().
+            'query error' => [
+                fn () => DB::table('no_such_table')->insert(['url' => self::URL]),
+                QueryException::class,
+            ],
+        ];
     }
 
     /**
