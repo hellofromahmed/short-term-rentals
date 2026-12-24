@@ -1,11 +1,34 @@
 <laravel-boost-guidelines>
+=== .ai/project rules ===
+
+# Project
+
+## Local data
+
+- Use only fake data locally. Boost's database and log tools put rows and log entries into agent context.
+- Never log feed URLs. They are secrets.
+
+## Queue
+
+- MySQL and Redis are in use, both through Sail.
+- The worker stops jobs at 60 seconds, so every job's `$timeout` must be below 60. A timeout restarts the worker container and retries the job.
+
+## Precedence
+
+- These project limits override generic skill examples, such as `$timeout = 120` in `queue-jobs.md`.
+
+## Agent instructions
+
+- Change these guidelines in `.ai/guidelines/`, then regenerate. Do not edit the generated block in `CLAUDE.md`.
+- Review changes to `.ai/**` and `config/boost.php` like code.
+
 === foundation rules ===
 
 # Laravel Boost Guidelines
 
 ## Foundational Context
 
-This application is a Laravel application running on PHP 8.5. Always use the APIs that match the installed major version of each package — do not assume a version.
+This is a Laravel application. Code must run on PHP 8.4. CI runs PHP 8.4 and 8.5 and Sail runs 8.5, so do not use features that only exist in 8.5. Always use the APIs that match the installed major version of each package — do not assume a version.
 
 Before relying on a package's API, confirm its installed version:
 - PHP packages: run `vendor/bin/sail composer show --direct` to list direct dependencies with versions, or `vendor/bin/sail composer show <vendor/package>` for a single package.
@@ -48,7 +71,6 @@ This project has domain-specific skills available in `**/skills/**`. You MUST ac
 - Use `database-query` to run read-only queries against the database instead of writing raw SQL in tinker.
 - Use `database-schema` to inspect table structure before writing migrations or models.
 - Use `get-absolute-url` to resolve the correct scheme, domain, and port for project URLs. Always use this before sharing a URL with the user.
-- Use `browser-logs` to read browser logs, errors, and exceptions. Only recent logs are useful, ignore old entries.
 
 ## Searching Documentation (IMPORTANT)
 
@@ -63,10 +85,6 @@ This project has domain-specific skills available in `**/skills/**`. You MUST ac
 2. Use `"quoted phrases"` for exact position matching: `"infinite scroll"` requires adjacent words in order.
 3. Combine words and phrases for mixed queries: `middleware "rate limit"`.
 4. Use multiple queries for OR logic: `queries=["authentication", "middleware"]`.
-
-## Project Rules
-
-- This project contains committed, area-grouped rules in `.ai/rules` when that directory exists, including path-scoped framework guidelines under `.ai/rules/boost`. Before you enter plan mode or create/edit any file, you MUST first: open @.ai/rules/index.md (it maps file globs to rule files), read every rule file whose globs cover the path(s) in scope, and run `grep -rin 'keyword' .ai/rules` to catch what a path match alone misses. Do not write code until you have read and are following every matching rule. If `.ai/rules` does not exist, continue without it.
 
 ## Artisan
 
@@ -101,10 +119,11 @@ This project has domain-specific skills available in `**/skills/**`. You MUST ac
 
 # Laravel Sail
 
-- This project runs inside Laravel Sail's Docker containers. You MUST execute all commands through Sail.
+- Sail is the default way to run this application. It runs the app, MySQL, Redis and the queue worker in Docker containers.
 - Start services using `vendor/bin/sail up -d` and stop them with `vendor/bin/sail stop`.
 - Open the application in the browser by running `vendor/bin/sail open`.
-- Always prefix PHP, Artisan, Composer, and Node commands with `vendor/bin/sail`. Examples:
+- These checks may also run on the host: `php artisan test`, `vendor/bin/phpcs`, `vendor/bin/pint --test` and `composer audit`. Developers may also run `vendor/bin/pint` there.
+- Run these through Sail: Artisan commands against the app, anything that needs MySQL or Redis, and Node or Composer installs after the first setup. Examples:
     - Run Artisan Commands: `vendor/bin/sail artisan migrate`
     - Install Composer packages: `vendor/bin/sail composer install`
     - Execute Node commands: `vendor/bin/sail npm run dev`
@@ -158,8 +177,8 @@ This project has domain-specific skills available in `**/skills/**`. You MUST ac
 
 # Laravel Pint Code Formatter
 
-- If you have modified any PHP files, you must run `vendor/bin/sail bin pint --dirty --format agent` before finalizing changes to ensure your code matches the project's expected style.
-- Do not run `vendor/bin/sail bin pint --test --format agent`, simply run `vendor/bin/sail bin pint --format agent` to fix any formatting issues.
+- Developers (implementing or fixing): if you have modified any PHP files, you must run `vendor/bin/sail bin pint --dirty --format agent` (or `vendor/bin/pint --dirty --format agent` on the host) before finalizing changes to ensure your code matches the project's expected style.
+- Check-only roles run only `vendor/bin/pint --test`. Code review, QA and security never run `pint` without `--test`, and never run `phpcbf`, because both change files.
 
 === phpunit/core rules ===
 
