@@ -1,58 +1,72 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Short-term rentals calendar sync
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+A host who lists one property on several sites can get double-booked. This app imports the iCal feeds, detects overlapping bookings and sends an email. It is built with Laravel and queues. See [PLAN.md](PLAN.md) for the scope.
 
-## About Laravel
+**Status:** project setup. The features above are not built yet.
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+## Run it locally
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
-
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
-
-## Learning Laravel
-
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
-
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
-
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
-
-## Agentic Development
-
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
+Requires PHP 8.4.1+, Composer and Node.js.
 
 ```bash
-composer require laravel/boost --dev
-
-php artisan boost:install
+composer setup   # dependencies, .env, app key, migrations, assets
+composer dev     # local development server and workers
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+## Checks
 
-## Contributing
+```bash
+composer test            # PHPUnit
+vendor/bin/phpcs         # PSR-12 (phpcs.xml)
+vendor/bin/pint --test   # Laravel code style; drop --test to fix
+```
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+GitHub Actions runs all three on pull requests and pushes to `develop` and `trunk`.
 
-## Code of Conduct
+## Delivery process
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+Work is tracked on the [delivery board](https://github.com/users/hellofromahmed/projects/2) and run by [Claude Code](https://claude.com/claude-code) agents from `.claude/`.
 
-## Security Vulnerabilities
+### Commands
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+| Command | What it does |
+|---|---|
+| `/create-issue <idea>` | Creates a GitHub issue in Needs Grooming |
+| `/orchestrate <issue number>` | Takes one issue from grooming to Done |
+| `/release <version>` | Opens the release PR; after it is merged, publishes the release |
 
-## License
+The commands need the GitHub CLI (`gh`) signed in with the `repo` and `project` scopes.
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+### Board
+
+Every new issue lands in **Needs Grooming**, however it was created. After that the orchestrator moves it, and comments on the issue at each move.
+
+| Column | What happens |
+|---|---|
+| Needs Grooming | Waiting |
+| Grooming In Progress | The architect proposes an approach, the developer checks effort, the challenger pushes back until it approves. Security joins for feeds, secrets or the API |
+| Todo | Approach, acceptance criteria and effort are posted on the issue |
+| In Progress | The developer branches from `develop` and opens a draft PR. QA posts the test plan on the issue meanwhile |
+| Ready for Review | PR open and CI green |
+| Review In Progress | The code reviewer (and security) post a verdict on the PR. Changes requested goes back to In Progress |
+| Ready for QA | Review approved |
+| QA In Progress | QA runs the test plan and posts results on the PR. Rejected goes back to In Progress, then through review again |
+| QA Done | PR marked ready. Follow-up issues are opened from review and QA comments |
+| Done | Merged into `develop` and the issue closed |
+
+After three failed rounds in any loop, the orchestrator stops and asks the owner.
+
+### Team
+
+Product manager, solution architect, challenger, Laravel developer, DevOps engineer, code reviewer, security analyst, QA engineer and docs engineer. Each is defined in `.claude/agents/`.
+
+### Branches and releases
+
+- `feature/<issue>-<slug>` is cut from `develop` and squash-merged back.
+- `trunk` holds releases. Only the owner merges into it.
+
+1. `/release` opens a PR from `develop` into `trunk`.
+2. The owner merges it with a merge commit.
+3. `/release` again: the docs engineer writes the user-facing changelog and the developer publishes the GitHub release with it.
+
+A review approval is a PR comment ending in `Verdict: APPROVED`, because GitHub does not let an account approve its own PR.
