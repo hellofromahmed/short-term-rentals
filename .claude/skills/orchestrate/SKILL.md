@@ -50,5 +50,5 @@ The card stays in **QA Done**.
 ## 6. Merge
 1. Confirm CI is green on the PR head.
 2. `laravel-developer` merges the PR into `develop`.
-3. Confirm it merged, move to **Done**, and close the issue (`gh issue close`; merging into `develop` does not close it).
+3. Confirm it merged, move to **Done**, and confirm the issue closed (`Closes #<issue>` does it on merge; otherwise `gh issue close`).
 4. Report to the user: PR, follow-up issues, effort estimated against actual rounds, anything left open.
