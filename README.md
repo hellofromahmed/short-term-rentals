@@ -108,8 +108,12 @@ Nothing syncs on its own yet, so run `feed:sync` when you want fresh bookings. A
 
 Limits:
 
-- **Only add links you trust.** The app does not yet block links to internal addresses, such as your database, Redis or private network ([#5](https://github.com/hellofromahmed/short-term-rentals/issues/5)).
-- Redirects are not followed, so use the final URL of the feed.
+- A feed must be at a public address. Links to loopback, private network and other reserved addresses, such as your database or Redis, are refused. The same applies to every redirect.
+- Only ports 80 and 443 are allowed, and a link cannot hold a `user:password@` login. `feed:add` refuses such links; where a host name points is checked at each sync.
+- A host name with non-ASCII characters must be written in its punycode (`xn--`) form.
+- Up to 3 redirects are followed, but never from `https://` to `http://`.
+- Downloads use no proxy, so a machine that reaches the internet only through one cannot sync.
+- A download, redirects included, is given 20 seconds.
 - A feed larger than 1 MiB is refused.
 - A feed cannot be edited or removed yet.
 
