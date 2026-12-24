@@ -9,3 +9,6 @@
 /.github export-ignore
 CHANGELOG.md export-ignore
 .styleci.yml export-ignore
+
+# Calendar fixtures keep their CRLF line endings.
+tests/Fixtures/ical/*.ics -text
