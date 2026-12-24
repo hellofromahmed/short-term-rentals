@@ -6,7 +6,7 @@ A host who lists one property on several sites can get double-booked. This app i
 
 ## Run it locally
 
-[Laravel Sail](https://laravel.com/docs/sail) runs the app, MySQL 8.4, Redis and a queue worker in Docker. You need Docker with Compose, plus PHP 8.4.1+ and Composer on your machine for the first install.
+[Laravel Sail](https://laravel.com/docs/sail) runs the app, MySQL 8.4, Redis and a queue worker in Docker. You need Docker with Compose, plus PHP 8.4.1+ and Composer on your machine for the first install. On Windows, run everything inside WSL2.
 
 This setup is for local development only. Ports are published on `127.0.0.1`, and the database credentials in `.env.example` are throwaway values. Never expose it with `sail share`.
 
@@ -23,7 +23,7 @@ vendor/bin/sail artisan migrate
 
 The app is then on http://localhost:8000. After that, `vendor/bin/sail up -d` starts everything and `vendor/bin/sail stop` stops it. `vendor/bin/sail logs queue` shows the worker output.
 
-The worker runs `queue:listen`, so it picks up code changes without a restart. It stops any job after 60 seconds.
+The worker runs `queue:listen`, so it picks up code changes without a restart. It stops any job after 60 seconds. After editing `.env`, run `vendor/bin/sail restart queue`, or the worker keeps the old values.
 
 ### Front-end assets (optional)
 
@@ -34,11 +34,11 @@ vendor/bin/sail npm run build          # or: vendor/bin/sail npm run dev
 
 ### Another port
 
-If port 8000 is taken, set `APP_PORT` (and `APP_URL` to match) in `.env`, for example `APP_PORT=8080`, then run `vendor/bin/sail up -d` again. `VITE_PORT` does the same for the Vite server (default 5173).
+If port 8000 is taken, set `APP_PORT` (and `APP_URL` to match) in `.env`, for example `APP_PORT=8080`, then run `vendor/bin/sail up -d` and `vendor/bin/sail restart queue`. `VITE_PORT` does the same for the Vite server (default 5173).
 
 ### Already have a `.env`?
 
-Copy these values into it. Without `APP_PORT`, Sail publishes the app on port 80.
+Do not run the `cp` step above, which would overwrite it. Run `composer install`, then copy these values into your `.env`. Without `APP_PORT`, Sail publishes the app on port 80.
 
 ```dotenv
 APP_URL=http://localhost:8000
@@ -53,6 +53,15 @@ QUEUE_CONNECTION=redis
 CACHE_STORE=redis
 REDIS_HOST=redis
 BOOST_BROWSER_LOGS_WATCHER=false
+```
+
+Then start the stack and migrate the MySQL database. Data in an earlier SQLite database is not copied.
+
+```bash
+vendor/bin/sail up -d
+vendor/bin/sail artisan key:generate   # only if APP_KEY is empty
+vendor/bin/sail restart queue
+vendor/bin/sail artisan migrate
 ```
 
 ### Agent tooling
