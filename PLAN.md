@@ -36,6 +36,8 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 The importer throws, and writes neither bookings nor feed status, when:
 - the feed is empty, over 1 MiB, over 30,000 lines (a final newline does not add a line) or has an unfolded line over 64 KiB
 - it holds over 20,000 semicolons, which bounds the parameters the parser builds in memory
+- it names over 100 different timezones in event times, or a timezone definition has several IDs or one over 255 bytes
+- a component name holds anything but letters, digits and hyphens
 - any property uses quoted-printable encoding, which can make the parser drop the lines after it
 - it is not exactly one complete `VCALENDAR`, or cannot be parsed
 - it has over 2,000 events or 50 timezone definitions, or an event inside another component

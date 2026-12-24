@@ -35,6 +35,11 @@ class CalendarParser
 
     public const MAX_TIMEZONES = 50;
 
+    /** sabre rebuilds and compares every definition's TZID on each lookup of an unknown name. */
+    public const MAX_TIMEZONE_ID_BYTES = 255;
+
+    public const MAX_TIMEZONE_NAMES = 100;
+
     public const MAX_UID_BYTES = 512;
 
     private const FIRST_YEAR = 1970;
@@ -57,19 +62,28 @@ class CalendarParser
         $this->timezones = [];
         $this->unknownTimezones = 0;
 
+        $calendar = null;
+
         try {
             $calendar = $this->read($this->checkText($contents));
             $this->checkComponents($calendar);
-            $parsed = $this->resolveEvents($calendar, $propertyTimezone);
-            // The document refers back to itself, so free it now instead of at the next collection.
-            $calendar->destroy();
 
-            return $parsed;
+            return $this->resolveEvents($calendar, $propertyTimezone);
         } catch (FeedImportException $exception) {
-            throw $exception;
+            // A new exception, so that no stack frame from sabre, holding feed text, goes with it.
+            $failure = new FeedImportException($exception->getMessage(), $exception->getCode());
         } catch (Throwable) {
-            throw new FeedImportException('The feed could not be read as a calendar.');
+            $failure = new FeedImportException('The feed could not be read as a calendar.');
+        } finally {
+            // The document refers back to itself, so free it now instead of at the next collection.
+            $calendar?->destroy();
         }
+
+        // A document that failed half way is only reachable by the cycle collector.
+        unset($exception);
+        gc_collect_cycles();
+
+        throw $failure;
     }
 
     /**
@@ -205,17 +219,39 @@ class CalendarParser
         while ($pending !== []) {
             [$component, $isDirectChild] = array_pop($pending);
 
+            // sabre would take `VEVENT ` or `g.VEVENT` for another component and ignore the event.
+            if (! preg_match('/^[A-Z0-9-]+\z/', $component->name)) {
+                throw new FeedImportException('The feed has a component with an invalid name.');
+            }
+
             if ($component->name === 'VEVENT' && ! $isDirectChild) {
                 throw new FeedImportException('The feed has an event inside another component.');
             }
 
-            if ($component->name === 'VTIMEZONE' && ++$timezoneCount > self::MAX_TIMEZONES) {
-                throw new FeedImportException('The feed has more than 50 timezone definitions.');
+            if ($component->name === 'VTIMEZONE') {
+                if (++$timezoneCount > self::MAX_TIMEZONES) {
+                    throw new FeedImportException('The feed has more than 50 timezone definitions.');
+                }
+
+                $this->checkTimezoneId($component);
             }
 
             foreach ($component->getComponents() as $child) {
                 $pending[] = [$child, false];
             }
+        }
+    }
+
+    private function checkTimezoneId(#[\SensitiveParameter] Component $definition): void
+    {
+        $ids = $definition->select('TZID');
+
+        if (
+            count($ids) > 1
+            || ($ids !== [] && (! $ids[0] instanceof Property
+                || strlen(implode(',', $ids[0]->getParts())) > self::MAX_TIMEZONE_ID_BYTES))
+        ) {
+            throw new FeedImportException('The feed has a timezone definition with an unusable ID.');
         }
     }
 
@@ -472,6 +508,10 @@ class CalendarParser
     ): ?DateTimeZone {
         if (array_key_exists($name, $this->timezones)) {
             return $this->timezones[$name];
+        }
+
+        if (count($this->timezones) >= self::MAX_TIMEZONE_NAMES) {
+            throw new FeedImportException('The feed names more than 100 different timezones.');
         }
 
         try {

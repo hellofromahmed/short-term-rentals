@@ -321,6 +321,8 @@ class CalendarParserTest extends TestCase
         $unreadable = 'The feed could not be read as a calendar.';
         $longLine = 'The feed has a line longer than 64 KiB.';
         $nested = 'The feed has an event inside another component.';
+        $badName = 'The feed has a component with an invalid name.';
+        $badTimezone = 'The feed has a timezone definition with an unusable ID.';
         $half = str_repeat('x', 33_000);
         $quotedPrintable = 'The feed uses quoted-printable encoding, which is not supported.';
 
@@ -368,6 +370,21 @@ class CalendarParserTest extends TestCase
             'quoted-printable in lowercase on the calendar' => [
                 self::calendar('x-a;encoding="quoted-printable":abc', $event), $quotedPrintable,
             ],
+            'component with a trailing space' => [
+                self::calendar("BEGIN:VEVENT \nUID:a\nEND:VEVENT "), $badName,
+            ],
+            'component with a trailing tab' => [self::calendar("BEGIN:VEVENT\t\nUID:a\nEND:VEVENT\t"), $badName],
+            'component with a group prefix' => [self::calendar("BEGIN:g.VEVENT\nUID:a\nEND:g.VEVENT"), $badName],
+            'nested component with a bad name' => [
+                self::calendar("BEGIN:X-WRAP\nBEGIN:VEVENT \nEND:VEVENT \nEND:X-WRAP"), $badName,
+            ],
+            'long timezone ID' => [self::calendar(self::timezoneNamed(str_repeat('a', 256))), $badTimezone],
+            'timezone ID of commas' => [self::calendar(self::timezoneNamed(str_repeat(',', 15_000))), $badTimezone],
+            'two timezone IDs' => [self::calendar("BEGIN:VTIMEZONE\nTZID:a\nTZID:b\nEND:VTIMEZONE"), $badTimezone],
+            'too many timezone names' => [
+                self::calendar(...self::eventsInTimezones(101)),
+                'The feed names more than 100 different timezones.',
+            ],
             'too many events' => [
                 self::calendar(...array_fill(0, 2_001, self::vevent('UID:a'))),
                 'The feed has more than 2,000 events.',
@@ -406,6 +423,8 @@ class CalendarParserTest extends TestCase
             'line length' => [self::calendar(self::lineOf(65_536))],
             'folded line length' => [self::calendar("X-A:{$fold}\n {$fold}")],
             'semicolons' => [self::withSemicolons(20_000)],
+            'timezone ID length' => [self::calendar(self::timezoneNamed(str_repeat(',', 127)))],
+            'timezone names' => [self::calendar(...self::eventsInTimezones(100), ...self::eventsInTimezones(100))],
             'events' => [self::calendar(...array_fill(0, 2_000, self::vevent('UID:a')))],
             'timezones' => [self::calendar(...array_fill(0, 50, "BEGIN:VTIMEZONE\nTZID:a\nEND:VTIMEZONE"))],
             'byte order mark' => ["\xEF\xBB\xBF".$good],
@@ -414,6 +433,91 @@ class CalendarParserTest extends TestCase
             ],
             'CRLF and blank lines around' => ["\r\n".str_replace("\n", "\r\n", $good)."\r\n\r\n"],
         ];
+    }
+
+    public function test_reads_lowercase_components_and_ignores_extension_components(): void
+    {
+        $calendar = $this->parse(self::calendar(
+            "begin:vevent\nuid:a\ndtstart:20270120\nend:vevent",
+            "BEGIN:X-VENDOR-2\nX-A:1\nEND:X-VENDOR-2",
+        ));
+
+        $this->assertSame(['a'], $calendar->presentUids);
+        $this->assertSame('2027-01-20', $calendar->events[0]->startsOn);
+    }
+
+    public function test_leaves_no_parser_frames_on_a_quoted_printable_rejection(): void
+    {
+        $ignoreArguments = ini_set('zend.exception_ignore_args', '0');
+
+        try {
+            $this->parse(self::calendar(self::vevent('UID;ENCODING=QUOTED-PRINTABLE:secret-marker')));
+            $this->fail('The feed was accepted.');
+        } catch (FeedImportException $exception) {
+            $classes = array_column($exception->getTrace(), 'class');
+
+            $this->assertSame([], preg_grep('/^Sabre|StrictMimeDirParser/', $classes));
+            $this->assertNull($exception->getPrevious());
+        } finally {
+            ini_set('zend.exception_ignore_args', (string) $ignoreArguments);
+        }
+    }
+
+    #[DataProvider('heavyBrokenFeeds')]
+    public function test_frees_the_document_of_a_rejected_feed(string $contents): void
+    {
+        $parser = Container::getInstance()->make(CalendarParser::class);
+        $timezone = new DateTimeZone('Europe/Athens');
+        $reject = function () use ($parser, $contents, $timezone): void {
+            try {
+                $parser->parse($contents, $timezone);
+                $this->fail('The feed was accepted.');
+            } catch (FeedImportException) {
+            }
+        };
+        // Once first, so that classes and lookup tables are already loaded.
+        $reject();
+        // Without the automatic collector, only what the parser frees itself is freed.
+        gc_disable();
+
+        try {
+            $before = memory_get_usage();
+
+            $reject();
+
+            $this->assertLessThan(1_000_000, memory_get_usage() - $before);
+        } finally {
+            gc_enable();
+        }
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function heavyBrokenFeeds(): array
+    {
+        $lines = str_repeat("X-A:1\n", 20_000);
+
+        return [
+            'rejected after parsing' => [self::calendar($lines."BEGIN:X-WRAP\nBEGIN:VEVENT\nEND:VEVENT\nEND:X-WRAP")],
+            'syntax error at the end' => [self::calendar($lines.'not a property')],
+        ];
+    }
+
+    private static function timezoneNamed(string $id): string
+    {
+        return "BEGIN:VTIMEZONE\nTZID:{$id}\nEND:VTIMEZONE";
+    }
+
+    /**
+     * @return list<string> One event for each of this many unknown timezone names.
+     */
+    private static function eventsInTimezones(int $count): array
+    {
+        return array_map(
+            fn (int $i): string => self::vevent("UID:{$i}", "DTSTART;TZID=Zone-{$i}:20270120T100000"),
+            range(1, $count),
+        );
     }
 
     private static function lineOf(int $bytes): string
