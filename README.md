@@ -23,7 +23,7 @@ vendor/bin/sail artisan migrate
 
 The app is then on http://localhost:8000. After that, `vendor/bin/sail up -d` starts everything and `vendor/bin/sail stop` stops it. `vendor/bin/sail logs queue` shows the worker output.
 
-The worker runs `queue:listen`, so it picks up code changes without a restart. It stops any job after 60 seconds. After editing `.env`, run `vendor/bin/sail restart queue`, or the worker keeps the old values.
+The worker runs `queue:work`, which keeps the app loaded. After changing code or `.env`, run `vendor/bin/sail restart queue`, or the worker keeps running the old version. A change to `compose.yaml` needs `vendor/bin/sail up -d`, because `restart` does not apply it. If your stack was started while the worker still ran `queue:listen`, run `vendor/bin/sail up -d` once.
 
 ### Front-end assets (optional)
 
@@ -105,6 +105,20 @@ rm ~/feed-url.txt
 ```
 
 Nothing syncs on its own yet, so run `feed:sync` when you want fresh bookings. A failed sync keeps the existing bookings.
+
+### Queued syncing
+
+```bash
+vendor/bin/sail artisan feed:sync --queue            # or: feed:sync 1 --queue
+```
+
+This downloads nothing itself. It requests one job per feed and the queue worker runs them. A feed has at most one job waiting, retrying or running, so asking again adds nothing for that feed. `vendor/bin/sail logs queue` shows the worker output.
+
+- A failure that may pass (network, DNS, database or unexpected error, HTTP status 408, 429 or 5xx) is tried 3 times, waiting 1 minute and then 5 minutes. Other feeds sync in the meantime.
+- A failure that will not pass by itself (refused address or redirect, other status, oversized or encoded response, a calendar that cannot be read) is not retried.
+- A job that runs for 55 seconds is stopped and not retried. "The sync took too long or the worker stopped." is stored on the feed, and the worker container restarts and carries on with the next job.
+- If the worker dies in the middle of a job, for example because its container is killed, the job runs again after 90 seconds and is given up after 3 tries. Run `vendor/bin/sail up -d` if you killed the container yourself.
+- The reason for the last failure is stored on the feed, and a job that was given up is listed by `vendor/bin/sail artisan queue:failed`.
 
 Limits:
 

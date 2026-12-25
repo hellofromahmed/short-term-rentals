@@ -66,7 +66,7 @@ class FeedFetcher
         try {
             $uri = new Uri($url);
         } catch (Throwable) {
-            throw $this->failure(self::NOT_ALLOWED);
+            throw $this->refusal(self::NOT_ALLOWED);
         }
 
         $redirects = 0;
@@ -77,11 +77,13 @@ class FeedFetcher
             $isRedirect = in_array($status, self::REDIRECT_STATUSES, true);
 
             if ($status !== 200 && ! $isRedirect) {
-                throw $this->failure("The feed server answered with HTTP status {$status}.");
+                $message = "The feed server answered with HTTP status {$status}.";
+
+                throw $this->isTransient($status) ? $this->failure($message) : $this->refusal($message);
             }
 
             if (strlen($response->body()) > CalendarParser::MAX_BYTES) {
-                throw $this->failure(self::TOO_LARGE);
+                throw $this->refusal(self::TOO_LARGE);
             }
 
             if (! $isRedirect) {
@@ -89,7 +91,7 @@ class FeedFetcher
             }
 
             if ($redirects++ === self::MAX_REDIRECTS) {
-                throw $this->failure(self::TOO_MANY_REDIRECTS);
+                throw $this->refusal(self::TOO_MANY_REDIRECTS);
             }
 
             $uri = $this->redirectTarget($uri, $response);
@@ -112,6 +114,8 @@ class FeedFetcher
 
         // Looked up again, because resolving takes time.
         $secondsLeft = $this->secondsLeft($deadline);
+        $status = null;
+        $encoded = false;
         $tooLarge = false;
 
         try {
@@ -131,7 +135,19 @@ class FeedFetcher
                     // A proxy would resolve the host itself. This also ignores HTTP_PROXY and the like.
                     'proxy' => '',
                     'curl' => $curl,
-                    'on_headers' => $this->rejectEncodedResponse(...),
+                    // Runs before the body is read. cURL would decode a compressed transfer by itself.
+                    'on_headers' => function (#[\SensitiveParameter] ResponseInterface $response) use (
+                        &$status,
+                        &$encoded,
+                    ): void {
+                        $status = $response->getStatusCode();
+
+                        if ($this->isEncoded($response)) {
+                            $encoded = true;
+
+                            throw new RuntimeException('The response is encoded.');
+                        }
+                    },
                     'progress' => function (int $downloadTotal, int $downloaded) use (&$tooLarge): int {
                         if ($downloaded <= CalendarParser::MAX_BYTES) {
                             return 0;
@@ -148,7 +164,16 @@ class FeedFetcher
             $response->body();
         } catch (Throwable) {
             // Client messages hold the URL, so the original is dropped, not chained.
-            throw $this->failure($tooLarge ? self::TOO_LARGE : self::FAILED);
+            if (! $tooLarge && ! $encoded) {
+                throw $this->failure(self::FAILED);
+            }
+
+            $message = $tooLarge ? self::TOO_LARGE : self::FAILED;
+
+            // A server that is failing or busy may answer properly later, whatever it sent this time.
+            throw $status !== null && $this->isTransient($status)
+                ? $this->failure($message)
+                : $this->refusal($message);
         }
 
         return $response;
@@ -168,7 +193,7 @@ class FeedFetcher
             || $uri->getUserInfo() !== ''
             || ! $this->policy->allowsPort($this->port($uri))
         ) {
-            throw $this->failure(self::NOT_ALLOWED);
+            throw $this->refusal(self::NOT_ALLOWED);
         }
 
         $host = $uri->getHost();
@@ -186,7 +211,7 @@ class FeedFetcher
         }
 
         if (! $isAddress || ! $this->policy->allowsAddress($address)) {
-            throw $this->failure(self::NOT_ALLOWED);
+            throw $this->refusal(self::NOT_ALLOWED);
         }
 
         return $address;
@@ -228,7 +253,7 @@ class FeedFetcher
 
         foreach ($addresses as $address) {
             if (! $this->policy->allowsAddress($address)) {
-                throw $this->failure(self::NOT_ALLOWED);
+                throw $this->refusal(self::NOT_ALLOWED);
             }
 
             $pinned[] = str_contains($address, ':') ? "[{$address}]" : $address;
@@ -261,17 +286,17 @@ class FeedFetcher
         $locations = $response->toPsrResponse()->getHeader('Location');
 
         if (count($locations) !== 1 || $locations[0] === '') {
-            throw $this->failure(self::FAILED);
+            throw $this->refusal(self::FAILED);
         }
 
         try {
             $target = UriResolver::resolve($from, new Uri($locations[0]));
         } catch (Throwable) {
-            throw $this->failure(self::FAILED);
+            throw $this->refusal(self::FAILED);
         }
 
         if ($from->getScheme() === 'https' && $target->getScheme() === 'http') {
-            throw $this->failure(self::NOT_ALLOWED);
+            throw $this->refusal(self::NOT_ALLOWED);
         }
 
         return $target;
@@ -307,10 +332,7 @@ class FeedFetcher
         return $milliseconds / 1000;
     }
 
-    /**
-     * Runs before the body is read. cURL would decode a compressed transfer by itself.
-     */
-    private function rejectEncodedResponse(#[\SensitiveParameter] ResponseInterface $response): void
+    private function isEncoded(#[\SensitiveParameter] ResponseInterface $response): bool
     {
         $allowed = ['Transfer-Encoding' => 'chunked', 'Content-Encoding' => 'identity'];
 
@@ -318,13 +340,31 @@ class FeedFetcher
             $sent = strtolower($response->getHeaderLine($header));
 
             if ($sent !== '' && $sent !== $value) {
-                throw new RuntimeException('The response is encoded.');
+                return true;
             }
         }
+
+        return false;
     }
 
+    private function isTransient(int $status): bool
+    {
+        return $status === 408 || $status === 429 || $status >= 500;
+    }
+
+    /**
+     * A failure that may pass.
+     */
     private function failure(string $message): FeedImportException
     {
         return new FeedImportException($message, FeedImportException::DOWNLOAD_FAILURE);
+    }
+
+    /**
+     * A failure that will not pass by itself.
+     */
+    private function refusal(string $message): FeedImportException
+    {
+        return new FeedImportException($message, FeedImportException::REFUSED_DOWNLOAD);
     }
 }

@@ -5,17 +5,22 @@ namespace App\Console\Commands;
 use App\Ical\FeedImportException;
 use App\Ical\FeedSynchronizer;
 use App\Ical\ImportResult;
+use App\Jobs\SyncFeed;
 use App\Models\Feed;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
+use Illuminate\Support\Str;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 
 /**
- * Downloads and imports feeds one at a time. No output holds a URL, a host or a UID, and no
- * message repeats the argument, which could be a URL typed by mistake.
+ * Downloads and imports feeds one at a time, or with `--queue` hands them to the queue worker. No
+ * output holds a URL, a host or a UID, and no message repeats the argument, which could be a URL
+ * typed by mistake.
  */
-#[Signature('feed:sync {feed? : The feed ID; all feeds when omitted}')]
+#[Signature('feed:sync
+    {feed? : The feed ID; all feeds when omitted}
+    {--queue : Ask the queue worker to sync, instead of syncing now}')]
 #[Description('Download and import one feed, or all of them')]
 class FeedSync extends Command
 {
@@ -32,7 +37,15 @@ class FeedSync extends Command
                 return self::FAILURE;
             }
 
+            if ($this->option('queue')) {
+                return $this->request([$feed]);
+            }
+
             return $this->sync($synchronizer, $feed) ? self::SUCCESS : self::FAILURE;
+        }
+
+        if ($this->option('queue')) {
+            return $this->request(Feed::query()->lazyById());
         }
 
         $synced = $failed = 0;
@@ -46,6 +59,27 @@ class FeedSync extends Command
         }
 
         return $failed === 0 ? self::SUCCESS : self::FAILURE;
+    }
+
+    /**
+     * The job is unique per feed, so a request for a feed that is already waiting adds nothing.
+     *
+     * @param  iterable<Feed>  $feeds
+     */
+    private function request(iterable $feeds): int
+    {
+        $requested = 0;
+
+        foreach ($feeds as $feed) {
+            SyncFeed::dispatch($feed->id);
+            $requested++;
+        }
+
+        $this->line($requested === 0
+            ? 'There are no feeds yet.'
+            : "Sync requested for {$requested} ".Str::plural('feed', $requested).'.');
+
+        return self::SUCCESS;
     }
 
     private function sync(FeedSynchronizer $synchronizer, Feed $feed): bool

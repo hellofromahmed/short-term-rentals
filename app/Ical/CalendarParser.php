@@ -63,12 +63,14 @@ class CalendarParser
         $this->unknownTimezones = 0;
 
         $calendar = null;
+        $parsed = null;
+        $failure = null;
 
         try {
             $calendar = $this->read($this->checkText($contents));
             $this->checkComponents($calendar);
 
-            return $this->resolveEvents($calendar, $propertyTimezone);
+            $parsed = $this->resolveEvents($calendar, $propertyTimezone);
         } catch (FeedImportException $exception) {
             // A new exception, so that no stack frame from sabre, holding feed text, goes with it.
             $failure = new FeedImportException($exception->getMessage(), $exception->getCode());
@@ -79,11 +81,11 @@ class CalendarParser
             $calendar?->destroy();
         }
 
-        // A document that failed half way is only reachable by the cycle collector.
-        unset($exception);
+        // What is left of a document, whole or failed half way, is only reachable by the cycle collector.
+        unset($calendar, $exception);
         gc_collect_cycles();
 
-        throw $failure;
+        return $parsed ?? throw $failure;
     }
 
     /**

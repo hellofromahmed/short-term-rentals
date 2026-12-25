@@ -33,7 +33,7 @@ class FeedSynchronizer
         } catch (Throwable $exception) {
             $this->logFailure('Feed sync failed.', $feed, $exception);
             $failure = new FeedImportException(
-                'The sync failed because of an unexpected error.',
+                FeedImportException::UNEXPECTED_MESSAGE,
                 FeedImportException::UNEXPECTED_FAILURE,
             );
         }
@@ -49,7 +49,8 @@ class FeedSynchronizer
     private function recordFailure(Feed $feed, FeedImportException $failure): void
     {
         try {
-            $feed->update(['last_error' => $failure->getMessage()]);
+            // Not through the model, which skips a write when the value it loaded already matches.
+            Feed::query()->whereKey($feed->getKey())->update(['last_error' => $failure->getMessage()]);
         } catch (Throwable $exception) {
             $this->logFailure('Saving the feed error failed.', $feed, $exception);
         }
