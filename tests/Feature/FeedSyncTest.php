@@ -74,7 +74,7 @@ class FeedSyncTest extends TestCase
         Http::assertSentCount(2);
         Http::assertSent(fn (Request $request): bool => $request->url() === self::URL
             && $request->hasHeader('Accept-Encoding', 'identity'));
-        Queue::assertNothingPushed();
+        Queue::assertNotPushed(SyncFeed::class);
     }
 
     public function test_syncs_all_feeds_and_prints_the_import_notes(): void

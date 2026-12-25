@@ -250,6 +250,8 @@ class SyncFeedTest extends TestCase
         // The other feed syncs while the first waits for its retry.
         $this->work();
         $this->assertNotNull($other->fresh()->last_synced_at);
+        // The conflict detection that the successful sync queued.
+        $this->work();
         // Still waiting for its retry, so a second request adds nothing.
         SyncFeed::dispatch($feed->id);
         $this->assertDatabaseCount('jobs', 1);

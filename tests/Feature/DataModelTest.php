@@ -9,7 +9,6 @@ use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
@@ -29,11 +28,6 @@ class DataModelTest extends TestCase
         $this->assertTrue($feed->property->is($property));
         $this->assertTrue($feed->bookings->sole()->is($booking));
         $this->assertTrue($booking->feed->is($feed));
-    }
-
-    public function test_there_is_no_conflicts_table_yet(): void
-    {
-        $this->assertFalse(Schema::hasTable('conflicts'));
     }
 
     public function test_deleting_a_property_removes_its_feeds_and_bookings(): void

@@ -30,6 +30,13 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 - A failed or broken download must never delete bookings.
 - Feed URLs are secrets and user input: never commit real ones; block private network addresses (SSRF), including after redirects.
 
+## Conflict rules
+- A conflict is two bookings of one property, from different feeds, both not cancelled and ending after today (property timezone), whose nights overlap (`ends_on` is exclusive).
+- Identical start and end dates are not a conflict, because sites that import each other's calendars repeat stays. An exact-date double booking is therefore not reported.
+- Overlaps within one feed are ignored.
+- Each pair has one row, lower booking ID first. It is resolved when it no longer holds, and re-opened (to be emailed again) if it returns.
+- A property has at most 1,000 open conflicts; further ones are recorded once some resolve.
+
 ## Import rules
 
 ### A broken feed changes nothing
