@@ -37,6 +37,9 @@ class SyncFeedTest extends TestCase
     /** @var list<string> */
     private array $logged = [];
 
+    /** @var array<string, string> */
+    private array $iniBefore = [];
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -50,6 +53,15 @@ class SyncFeedTest extends TestCase
             );
             $this->logged[] = $event->message.' '.implode(' ', $context);
         });
+    }
+
+    protected function tearDown(): void
+    {
+        foreach ($this->iniBefore as $option => $value) {
+            ini_set($option, $value);
+        }
+
+        parent::tearDown();
     }
 
     public function test_the_queued_job_is_limited_below_the_worker_and_holds_only_the_feed_id(): void
@@ -219,7 +231,7 @@ class SyncFeedTest extends TestCase
         string $message,
     ): void {
         config(['queue.default' => 'database']);
-        $previous = ini_set('zend.exception_ignore_args', '0');
+        $this->keepTraceArguments();
         $feed = $this->feed();
         $other = $this->feed(self::OTHER_URL);
         $contents = self::calendar(self::stay('feed-marker@example.test', '20270120', '20270122'));
@@ -232,31 +244,25 @@ class SyncFeedTest extends TestCase
         ]);
         Booking::creating(fn () => throw new RuntimeException(self::URL.' '.$contents));
 
-        try {
-            SyncFeed::dispatch($feed->id);
-            SyncFeed::dispatch($other->id);
-            $this->work();
-            // The other feed syncs while the first waits for its retry.
-            $this->work();
-            $this->assertNotNull($other->fresh()->last_synced_at);
-            // Still waiting for its retry, so a second request adds nothing.
-            SyncFeed::dispatch($feed->id);
-            $this->assertDatabaseCount('jobs', 1);
-            $this->travel(61)->seconds();
-            $this->work();
-            $this->assertDatabaseCount('failed_jobs', 0);
-            $this->travel(301)->seconds();
-            $this->work();
-        } finally {
-            ini_set('zend.exception_ignore_args', (string) $previous);
-        }
+        SyncFeed::dispatch($feed->id);
+        SyncFeed::dispatch($other->id);
+        $this->work();
+        // The other feed syncs while the first waits for its retry.
+        $this->work();
+        $this->assertNotNull($other->fresh()->last_synced_at);
+        // Still waiting for its retry, so a second request adds nothing.
+        SyncFeed::dispatch($feed->id);
+        $this->assertDatabaseCount('jobs', 1);
+        $this->travel(61)->seconds();
+        $this->work();
+        $this->assertDatabaseCount('failed_jobs', 0);
+        $this->travel(301)->seconds();
+        $this->work();
 
         $this->assertDatabaseCount('jobs', 0);
         $this->assertDatabaseCount('failed_jobs', 1);
         $this->assertSame($message, $feed->fresh()->last_error);
-        $stored = json_encode(DB::table('failed_jobs')->get());
-        $this->assertStringNotContainsString('-marker', $stored);
-        $this->assertStringNotContainsString('-marker', implode("\n", $this->logged));
+        $this->assertNothingLeaked();
         // The unique lock was released, so the feed can be queued again.
         SyncFeed::dispatch($feed->id);
         $this->assertDatabaseCount('jobs', 1);
@@ -273,20 +279,63 @@ class SyncFeedTest extends TestCase
         ];
     }
 
-    public function test_the_worker_gives_up_at_once_on_a_failure_that_will_not_pass(): void
-    {
+    #[DataProvider('failuresThatWillNotPass')]
+    public function test_the_worker_gives_up_at_once_without_leaking_on_a_failure_that_will_not_pass(
+        string $failure,
+        string $message,
+    ): void {
         config(['queue.default' => 'database']);
+        $this->keepTraceArguments();
         $feed = $this->feed();
-        Http::fake([self::URL => Http::response('', 404)]);
+        Http::fake([self::URL => match ($failure) {
+            'not found' => Http::response('', 404),
+            'refused redirect' => Http::response('', 302, ['Location' => 'http://calendar.example.test/url-marker']),
+            'unreadable' => Http::response(self::calendar('feed-marker')),
+        }]);
 
         SyncFeed::dispatch($feed->id);
         $this->work();
 
         $this->assertDatabaseCount('jobs', 0);
         $this->assertDatabaseCount('failed_jobs', 1);
-        $this->assertSame('The feed server answered with HTTP status 404.', $feed->fresh()->last_error);
+        $this->assertSame($message, $feed->fresh()->last_error);
+        $this->assertNothingLeaked();
         SyncFeed::dispatch($feed->id);
         $this->assertDatabaseCount('jobs', 1);
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function failuresThatWillNotPass(): array
+    {
+        return [
+            'not found' => ['not found', 'The feed server answered with HTTP status 404.'],
+            'refused redirect' => ['refused redirect', 'The feed address is not allowed.'],
+            'unreadable calendar' => ['unreadable', 'The feed could not be read as a calendar.'],
+        ];
+    }
+
+    public function test_fails_at_once_on_a_calendar_that_cannot_be_read(): void
+    {
+        $feed = $this->feed();
+        Http::fake([self::URL => Http::response(self::calendar('feed-marker'))]);
+
+        $job = $this->runJob($feed->id);
+
+        $job->assertFailedWith(new FeedImportException('The feed could not be read as a calendar.'));
+    }
+
+    public function test_a_starting_queue_worker_hides_trace_arguments(): void
+    {
+        config(['queue.default' => 'database']);
+        $this->keepTraceArguments();
+
+        // Not `--once`: only the daemon enforces timeouts.
+        $this->artisan('queue:work', ['--stop-when-empty' => true, '--sleep' => 0, '--memory' => 1024])
+            ->assertSuccessful();
+
+        $this->assertSame('1', ini_get('zend.exception_ignore_args'));
     }
 
     private function runJob(int $feedId): SyncFeed
@@ -295,6 +344,25 @@ class SyncFeedTest extends TestCase
         $job->handle(app(FeedSynchronizer::class));
 
         return $job;
+    }
+
+    /**
+     * Makes traces hold whole string arguments, so that a leaked one would show. PHP's defaults
+     * drop or cut them.
+     */
+    private function keepTraceArguments(): void
+    {
+        $options = ['zend.exception_ignore_args' => '0', 'zend.exception_string_param_max_len' => '1000000'];
+
+        foreach ($options as $option => $value) {
+            $this->iniBefore[$option] = (string) ini_set($option, $value);
+        }
+    }
+
+    private function assertNothingLeaked(): void
+    {
+        $this->assertStringNotContainsString('-marker', json_encode(DB::table('failed_jobs')->get()));
+        $this->assertStringNotContainsString('-marker', implode("\n", $this->logged));
     }
 
     private function work(): void

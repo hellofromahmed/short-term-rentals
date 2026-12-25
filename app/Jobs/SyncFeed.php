@@ -97,7 +97,7 @@ class SyncFeed implements ShouldBeUnique, ShouldQueue
      */
     private function sync(FeedSynchronizer $synchronizer): void
     {
-        $feed = Feed::query()->with('property')->find($this->feedId);
+        $feed = Feed::query()->find($this->feedId);
 
         if ($feed === null) {
             return;
