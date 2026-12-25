@@ -1,8 +1,27 @@
 <?php
 
+use App\Ical\SyncInterval;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schedule;
 
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
+
+$syncCron = SyncInterval::cron(config('feeds.sync_interval'));
+
+// Only queues the jobs. The unique lock of each job is what stops duplicates; the short expiry keeps
+// a killed scheduler from blocking syncs for the default 24 hours.
+$sync = Schedule::command('feed:sync --queue')
+    ->cron($syncCron ?? SyncInterval::DEFAULT_CRON)
+    ->withoutOverlapping(5);
+
+if ($syncCron === null) {
+    // The value is left out: it comes from .env and could be anything.
+    $sync->before(fn () => Log::warning('FEED_SYNC_INTERVAL is not valid, so feeds sync every 15 minutes.'));
+}
+
+// Hourly, because a local machine is often asleep at any fixed time of day.
+Schedule::command('queue:prune-failed --hours=168')->hourly();
