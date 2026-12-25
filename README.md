@@ -2,11 +2,11 @@
 
 A host who lists one property on several sites can get double-booked. This app imports the iCal feeds, detects overlapping bookings and sends an email. It is built with Laravel and queues. See [PLAN.md](PLAN.md) for the scope.
 
-**Status:** early development. You can add properties and feeds and import their bookings by command. Overlap detection, email and scheduled syncing are not built yet.
+**Status:** early development. You can add properties and feeds and import their bookings by command. Feeds are synced on a schedule. Overlap detection and email are not built yet.
 
 ## Run it locally
 
-[Laravel Sail](https://laravel.com/docs/sail) runs the app, MySQL 8.4, Redis and a queue worker in Docker. You need Docker with Compose, plus PHP 8.4.1+ and Composer on your machine for the first install. On Windows, run everything inside WSL2.
+[Laravel Sail](https://laravel.com/docs/sail) runs the app, MySQL 8.4, Redis, a queue worker and a scheduler in Docker. You need Docker with Compose, plus PHP 8.4.1+ and Composer on your machine for the first install. On Windows, run everything inside WSL2.
 
 This setup is for local development only. Ports are published on `127.0.0.1`, and the database credentials in `.env.example` are throwaway values. Never expose it with `sail share`.
 
@@ -17,13 +17,23 @@ composer install
 cp .env.example .env
 vendor/bin/sail up -d                  # the first run builds a large image
 vendor/bin/sail artisan key:generate
-vendor/bin/sail restart queue          # so the worker reads the new key
+vendor/bin/sail restart queue scheduler  # so both read the new key
 vendor/bin/sail artisan migrate
 ```
 
 The app is then on http://localhost:8000. After that, `vendor/bin/sail up -d` starts everything and `vendor/bin/sail stop` stops it. `vendor/bin/sail logs queue` shows the worker output.
 
-The worker runs `queue:work`, which keeps the app loaded. After changing code or `.env`, run `vendor/bin/sail restart queue`, or the worker keeps running the old version. A change to `compose.yaml` needs `vendor/bin/sail up -d`, because `restart` does not apply it. If your stack was started while the worker still ran `queue:listen`, run `vendor/bin/sail up -d` once.
+The worker runs `queue:work`, which keeps the app loaded. After changing code, run `vendor/bin/sail restart queue`, or the worker keeps running the old version. After changing `.env`, run `vendor/bin/sail restart queue scheduler`. A change to `compose.yaml` needs `vendor/bin/sail up -d`, because `restart` does not apply it.
+
+All services come back by themselves after Docker or the computer restarts. `vendor/bin/sail stop` is the off switch: what you stopped stays off until the next `vendor/bin/sail up -d`. This needs Docker itself to start at boot; if it does not, start Docker and, should the services not return, run `vendor/bin/sail up -d`.
+
+### Upgrading an existing checkout
+
+1. Set `LOG_STACK=daily` in your `.env`. An `.env` that says `single` keeps writing one log file that is never rotated.
+2. Run `vendor/bin/sail up -d` once. It adds the `scheduler` service and applies the restart policy.
+3. Run `vendor/bin/sail restart queue scheduler`.
+
+The old `storage/logs/laravel.log` is left in place; delete it when you no longer need it. Feeds are then fetched without any command from you.
 
 ### Front-end assets (optional)
 
@@ -34,7 +44,7 @@ vendor/bin/sail npm run build          # or: vendor/bin/sail npm run dev
 
 ### Another port
 
-If port 8000 is taken, set `APP_PORT` (and `APP_URL` to match) in `.env`, for example `APP_PORT=8080`, then run `vendor/bin/sail up -d` and `vendor/bin/sail restart queue`. `VITE_PORT` does the same for the Vite server (default 5173).
+If port 8000 is taken, set `APP_PORT` (and `APP_URL` to match) in `.env`, for example `APP_PORT=8080`, then run `vendor/bin/sail up -d` and `vendor/bin/sail restart queue scheduler`. `VITE_PORT` does the same for the Vite server (default 5173).
 
 ### Already have a `.env`?
 
@@ -52,6 +62,7 @@ DB_PASSWORD=password
 QUEUE_CONNECTION=redis
 CACHE_STORE=redis
 REDIS_HOST=redis
+LOG_STACK=daily
 ```
 
 Then start the stack and migrate the MySQL database. Data in an earlier SQLite database is not copied.
@@ -59,7 +70,7 @@ Then start the stack and migrate the MySQL database. Data in an earlier SQLite d
 ```bash
 vendor/bin/sail up -d
 vendor/bin/sail artisan key:generate   # only if APP_KEY is empty
-vendor/bin/sail restart queue
+vendor/bin/sail restart queue scheduler
 vendor/bin/sail artisan migrate
 ```
 
@@ -104,7 +115,17 @@ vendor/bin/sail artisan feed:add 1 < ~/feed-url.txt
 rm ~/feed-url.txt
 ```
 
-Nothing syncs on its own yet, so run `feed:sync` when you want fresh bookings. A failed sync keeps the existing bookings.
+Feeds are synced on a schedule, so `feed:sync` is only needed when you want fresh bookings right away. A failed sync keeps the existing bookings.
+
+### Scheduled syncing
+
+While the stack is running, the `scheduler` service asks the queue worker to sync every feed every 15 minutes. It downloads nothing itself; the jobs are those of [queued syncing](#queued-syncing). A feed that keeps failing is tried again each time; it is not paused.
+
+To change the interval, set `FEED_SYNC_INTERVAL` in `.env` to a number of minutes (5, 6, 10, 12, 15, 20, 30 or 60) and run `vendor/bin/sail restart queue scheduler`. Any other value syncs every 15 minutes and logs a warning on each run. `vendor/bin/sail artisan schedule:list` shows the schedule.
+
+- `vendor/bin/sail logs scheduler` shows only which scheduled commands ran. Sync results are in the worker output and on the feed.
+- The app writes its log to `storage/logs/laravel-YYYY-MM-DD.log` and keeps 14 daily files (`LOG_DAILY_DAYS`). Container output (`sail logs`) is not rotated by this.
+- Failed jobs older than 7 days are deleted by an hourly task. The last error stays on the feed.
 
 ### Queued syncing
 
