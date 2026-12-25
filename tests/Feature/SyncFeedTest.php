@@ -154,8 +154,9 @@ class SyncFeedTest extends TestCase
     public function test_replaces_an_error_from_outside_the_sync_with_a_fixed_one(): void
     {
         $feed = $this->feed();
-        DB::beforeExecuting(function (string $query): void {
-            if (str_starts_with($query, 'select * from "feeds"')) {
+        $select = 'select * from '.DB::getQueryGrammar()->wrapTable('feeds');
+        DB::beforeExecuting(function (string $query) use ($select): void {
+            if (str_starts_with($query, $select)) {
                 throw new RuntimeException(self::URL);
             }
         });
@@ -199,8 +200,9 @@ class SyncFeedTest extends TestCase
     public function test_a_failing_final_write_is_logged_without_the_url(): void
     {
         $feed = $this->feed();
-        DB::beforeExecuting(function (string $query): void {
-            if (str_starts_with($query, 'update "feeds"')) {
+        $update = 'update '.DB::getQueryGrammar()->wrapTable('feeds');
+        DB::beforeExecuting(function (string $query) use ($update): void {
+            if (str_starts_with($query, $update)) {
                 throw new RuntimeException(self::URL);
             }
         });

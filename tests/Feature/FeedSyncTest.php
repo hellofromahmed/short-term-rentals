@@ -406,8 +406,9 @@ class FeedSyncTest extends TestCase
             self::URL => Http::response('', 500),
             self::OTHER_URL => Http::response(self::calendar(self::stay('a@example.test', '20270120', '20270122'))),
         ]);
-        DB::beforeExecuting(function (string $query, array $bindings) use ($feed): void {
-            if (str_starts_with($query, 'update "feeds"') && end($bindings) === $feed->id) {
+        $update = 'update '.DB::getQueryGrammar()->wrapTable('feeds');
+        DB::beforeExecuting(function (string $query, array $bindings) use ($feed, $update): void {
+            if (str_starts_with($query, $update) && end($bindings) === $feed->id) {
                 throw new RuntimeException('url-marker');
             }
         });
