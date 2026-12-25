@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Ical\FeedFetcher;
 use App\Models\Property;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
@@ -21,7 +22,7 @@ use Throwable;
 #[Description('Add a calendar feed to a property; the URL is asked for')]
 class FeedAdd extends Command
 {
-    public function handle(): int
+    public function handle(FeedFetcher $fetcher): int
     {
         $id = $this->argument('property');
         $property = ctype_digit($id) ? Property::find($id) : null;
@@ -34,7 +35,7 @@ class FeedAdd extends Command
         }
 
         try {
-            return $this->addFeed($property);
+            return $this->addFeed($property, $fetcher);
         } catch (UniqueConstraintViolationException) {
             $this->error('This property already has that feed.');
         } catch (Throwable $exception) {
@@ -51,7 +52,7 @@ class FeedAdd extends Command
         return self::FAILURE;
     }
 
-    private function addFeed(Property $property): int
+    private function addFeed(Property $property, FeedFetcher $fetcher): int
     {
         try {
             $url = trim((string) $this->secret('Feed URL', false));
@@ -71,6 +72,13 @@ class FeedAdd extends Command
 
         if ($validator->fails()) {
             $this->error($validator->errors()->first());
+
+            return self::FAILURE;
+        }
+
+        // A link that could never sync is not stored.
+        if (! $fetcher->allows($url)) {
+            $this->error(FeedFetcher::NOT_ALLOWED);
 
             return self::FAILURE;
         }

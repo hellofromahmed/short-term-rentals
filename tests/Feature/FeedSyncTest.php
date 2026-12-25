@@ -199,9 +199,10 @@ class FeedSyncTest extends TestCase
 
         return [
             'connection error' => [fn () => Http::failedConnection(), $failed],
-            'redirect' => [
-                fn () => Http::response('', 301, ['Location' => 'https://calendar.example.test/moved.ics']),
-                $status(301),
+            'redirect without a location' => [fn () => Http::response('', 301), $failed],
+            'redirect to a private address' => [
+                fn () => Http::response('', 301, ['Location' => 'https://10.0.0.1/moved.ics']),
+                'The feed address is not allowed.',
             ],
             'not found' => [fn () => Http::response('', 404), $status(404)],
             'server error' => [fn () => Http::response('', 500), $status(500)],
@@ -230,7 +231,7 @@ class FeedSyncTest extends TestCase
         $this->assertSame(1, Booking::count());
     }
 
-    public function test_configures_timeouts_and_refuses_redirects_and_decoding(): void
+    public function test_configures_timeouts_and_refuses_automatic_redirects_and_decoding(): void
     {
         $this->feed();
         $sent = [];
@@ -243,7 +244,7 @@ class FeedSyncTest extends TestCase
         $this->artisan('feed:sync')->assertSuccessful();
 
         $this->assertSame(5, $sent['connect_timeout']);
-        $this->assertSame(20, $sent['timeout']);
+        $this->assertSame(20.0, $sent['timeout']);
         $this->assertFalse($sent['allow_redirects']);
         $this->assertFalse($sent['decode_content']);
         $this->assertArrayNotHasKey('stream', $sent);

@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Console\Commands\FeedAdd;
+use App\Ical\HostResolver;
 use App\Models\Feed;
 use App\Models\Property;
 use Closure;
@@ -132,6 +133,38 @@ class FeedAddTest extends TestCase
                 'https://calendar.example.test/url-marker/'.str_repeat('a', 2048),
                 'The feed URL must be at most 2048 characters.',
             ],
+        ];
+    }
+
+    #[DataProvider('linksThatCouldNeverSync')]
+    public function test_refuses_a_link_that_could_never_sync_and_stores_nothing(string $url): void
+    {
+        $property = Property::factory()->create();
+
+        $this->artisan('feed:add', ['property' => (string) $property->id])
+            ->expectsQuestion('Feed URL', $url)
+            ->expectsOutput('The feed address is not allowed.')
+            ->doesntExpectOutputToContain('url-marker')
+            ->assertExitCode(1);
+
+        $this->assertSame(0, Feed::count());
+        $this->assertSame([], app(HostResolver::class)->asked);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function linksThatCouldNeverSync(): array
+    {
+        return [
+            'leading hyphen' => ['http://-a.example.test/url-marker.ics'],
+            'login' => ['https://user:password@calendar.example.test/url-marker.ics'],
+            'port' => ['https://calendar.example.test:8443/url-marker.ics'],
+            'port 0' => ['https://calendar.example.test:0/url-marker.ics'],
+            'private address' => ['http://10.0.0.1/url-marker.ics'],
+            'loopback IPv6 address' => ['http://[::1]/url-marker.ics'],
+            'decimal address' => ['http://2130706433/url-marker.ics'],
+            'trailing dot' => ['https://calendar.example.test./url-marker.ics'],
         ];
     }
 
