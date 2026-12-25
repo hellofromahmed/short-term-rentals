@@ -21,16 +21,33 @@ class FeedImportException extends RuntimeException
     public const DATABASE_FAILURE = 1;
 
     /**
-     * The download failed. A retry may succeed, though some causes, such as a status 404 or a feed
-     * over the size limit, last until the server or the URL changes.
+     * The download failed for a reason that may pass: the network, DNS, a time limit, or a status
+     * 408, 429 or 5xx.
      */
     public const DOWNLOAD_FAILURE = 2;
 
     /** The cause is unknown (see the log), so a retry may or may not succeed. */
     public const UNEXPECTED_FAILURE = 3;
 
+    /**
+     * The download was refused, and would be again until the server or the URL changes: a disallowed
+     * address, a bad redirect, another status, or a response that is too large or encoded.
+     */
+    public const REFUSED_DOWNLOAD = 4;
+
+    public const UNEXPECTED_MESSAGE = 'The sync failed because of an unexpected error.';
+
     public function isDatabaseFailure(): bool
     {
         return $this->getCode() === self::DATABASE_FAILURE;
+    }
+
+    public function isRetryable(): bool
+    {
+        return in_array(
+            $this->getCode(),
+            [self::DATABASE_FAILURE, self::DOWNLOAD_FAILURE, self::UNEXPECTED_FAILURE],
+            true,
+        );
     }
 }

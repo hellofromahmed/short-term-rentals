@@ -507,7 +507,7 @@ class FeedFetcherTest extends TestCase
             },
         ]);
 
-        $this->assertFetchFails(self::URL, self::FAILED);
+        $this->assertFetchFails(self::URL, self::FAILED, FeedImportException::DOWNLOAD_FAILURE);
 
         $this->assertCount(1, $this->sent);
         $this->assertCount(1, $this->resolver->asked);
@@ -529,7 +529,7 @@ class FeedFetcherTest extends TestCase
         $this->resolver->onResolve = fn () => $this->travel(20)->seconds();
         $this->serve([]);
 
-        $this->assertFetchFails(self::URL, self::FAILED);
+        $this->assertFetchFails(self::URL, self::FAILED, FeedImportException::DOWNLOAD_FAILURE);
 
         $this->assertSame([], $this->sent);
     }
@@ -541,7 +541,7 @@ class FeedFetcherTest extends TestCase
         $this->resolver->onResolve = $onResolve;
         $this->serve([]);
 
-        $this->assertFetchFails(self::URL, self::FAILED);
+        $this->assertFetchFails(self::URL, self::FAILED, FeedImportException::DOWNLOAD_FAILURE);
 
         $this->assertSame([], $this->sent);
     }
@@ -554,6 +554,66 @@ class FeedFetcherTest extends TestCase
         return [
             'no records' => [fn () => null],
             'error' => [fn (string $host) => throw new RuntimeException("Lookup of {$host} failed.")],
+        ];
+    }
+
+    /**
+     * @param  Closure(): mixed  $response
+     */
+    #[DataProvider('failuresByRetry')]
+    public function test_tells_a_failure_that_may_pass_from_one_that_will_not(Closure $response, bool $retryable): void
+    {
+        $this->serve([self::URL => $response]);
+
+        try {
+            $this->fetch(self::URL);
+            $this->fail('The download succeeded.');
+        } catch (FeedImportException $exception) {
+            $this->assertSame($retryable, $exception->isRetryable());
+        }
+    }
+
+    /**
+     * @return array<string, array{Closure, bool}>
+     */
+    public static function failuresByRetry(): array
+    {
+        $status = fn (int $code): Closure => fn () => Http::response('', $code);
+        $encoded = fn (int $code): Closure => function (Request $request, array $options) use ($code) {
+            $options['on_headers'](new Response($code, ['Content-Encoding' => 'gzip']));
+
+            return Http::response('body', $code);
+        };
+        $large = fn (int $code): Closure => fn () => Http::response(
+            str_repeat('a', CalendarParser::MAX_BYTES + 1),
+            $code,
+        );
+        $aborted = fn (int $code): Closure => function (Request $request, array $options) use ($code) {
+            $options['on_headers'](new Response($code));
+            $options['progress'](0, CalendarParser::MAX_BYTES + 1, 0, 0);
+
+            return Http::failedConnection()($request);
+        };
+
+        return [
+            'connection or TLS error' => [fn (Request $request) => Http::failedConnection()($request), true],
+            'status 408' => [$status(408), true],
+            'status 429' => [$status(429), true],
+            'status 500' => [$status(500), true],
+            'status 503' => [$status(503), true],
+            'status 599' => [$status(599), true],
+            'status 204' => [$status(204), false],
+            'status 400' => [$status(400), false],
+            'status 404' => [$status(404), false],
+            'status 410' => [$status(410), false],
+            'encoded 200' => [$encoded(200), false],
+            'encoded 404' => [$encoded(404), false],
+            'encoded 429' => [$encoded(429), true],
+            'encoded 503' => [$encoded(503), true],
+            'large 200' => [$large(200), false],
+            'large 500' => [$large(500), true],
+            'aborted large 200' => [$aborted(200), false],
+            'aborted large 502' => [$aborted(502), true],
         ];
     }
 
@@ -651,14 +711,17 @@ class FeedFetcherTest extends TestCase
         return app(FeedFetcher::class)->fetch($url);
     }
 
-    private function assertFetchFails(string $url, string $message): void
-    {
+    private function assertFetchFails(
+        string $url,
+        string $message,
+        int $code = FeedImportException::REFUSED_DOWNLOAD,
+    ): void {
         try {
             $this->fetch($url);
             $this->fail('The download succeeded.');
         } catch (FeedImportException $exception) {
             $this->assertSame($message, $exception->getMessage());
-            $this->assertSame(FeedImportException::DOWNLOAD_FAILURE, $exception->getCode());
+            $this->assertSame($code, $exception->getCode());
             $this->assertNull($exception->getPrevious());
         }
     }

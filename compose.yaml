@@ -26,12 +26,17 @@ services:
     queue:
         image: 'sail-8.5/app'
         pull_policy: never
-        command: 'php artisan queue:listen redis --tries=3 --timeout=60'
+        command: 'php -d memory_limit=128M -d zend.exception_ignore_args=1 artisan queue:work redis --tries=3 --timeout=60 --memory=96'
         init: true
         restart: unless-stopped
+        stop_grace_period: 60s
+        dns_opt:
+            - 'timeout:2'
+            - 'attempts:2'
         environment:
             WWWUSER: '${WWWUSER}'
             LARAVEL_SAIL: 1
+            XDEBUG_MODE: 'off'
         volumes:
             - '.:/var/www/html'
         networks:

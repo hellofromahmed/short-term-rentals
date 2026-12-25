@@ -6,6 +6,7 @@ use App\Ical\FeedImporter;
 use App\Ical\FeedImportException;
 use App\Ical\FeedSynchronizer;
 use App\Ical\ImportResult;
+use App\Jobs\SyncFeed;
 use App\Models\Booking;
 use App\Models\Feed;
 use App\Models\Property;
@@ -405,8 +406,8 @@ class FeedSyncTest extends TestCase
             self::URL => Http::response('', 500),
             self::OTHER_URL => Http::response(self::calendar(self::stay('a@example.test', '20270120', '20270122'))),
         ]);
-        Feed::updating(function (Feed $saving) use ($feed): void {
-            if ($saving->is($feed)) {
+        DB::beforeExecuting(function (string $query, array $bindings) use ($feed): void {
+            if (str_starts_with($query, 'update "feeds"') && end($bindings) === $feed->id) {
                 throw new RuntimeException('url-marker');
             }
         });
@@ -422,6 +423,81 @@ class FeedSyncTest extends TestCase
         $this->assertSame(1, Booking::count());
         $this->assertCount(1, $this->logged);
         $this->assertStringNotContainsString('url-marker', $this->logged[0]);
+    }
+
+    public function test_stores_the_failure_even_when_last_error_changed_after_the_feed_was_loaded(): void
+    {
+        $message = 'The feed server answered with HTTP status 500.';
+        $feed = $this->feed();
+        $feed->update(['last_error' => $message]);
+        Http::fake([self::URL => function () use ($feed) {
+            DB::table('feeds')->where('id', $feed->id)->update(['last_error' => 'Written meanwhile.']);
+
+            return Http::response('', 500);
+        }]);
+
+        $this->artisan('feed:sync')->assertExitCode(1);
+
+        $this->assertSame($message, $feed->fresh()->last_error);
+    }
+
+    public function test_queue_option_requests_one_job_per_feed_and_downloads_nothing(): void
+    {
+        Queue::fake();
+        $feed = $this->feed();
+        $other = $this->feed(self::OTHER_URL);
+
+        $this->artisan('feed:sync', ['--queue' => true])
+            ->expectsOutput('Sync requested for 2 feeds.')
+            ->assertSuccessful();
+        // Both jobs are still waiting, so this adds none.
+        $this->artisan('feed:sync', ['--queue' => true])
+            ->expectsOutput('Sync requested for 2 feeds.')
+            ->assertSuccessful();
+
+        Queue::assertPushed(SyncFeed::class, 2);
+        $this->assertSame(
+            [$feed->id, $other->id],
+            Queue::pushed(SyncFeed::class)->pluck('feedId')->all(),
+        );
+        Http::assertNothingSent();
+    }
+
+    public function test_queue_option_with_an_id_requests_only_that_feed(): void
+    {
+        Queue::fake();
+        $this->feed();
+        $other = $this->feed(self::OTHER_URL);
+
+        $this->artisan('feed:sync', ['feed' => (string) $other->id, '--queue' => true])
+            ->expectsOutput('Sync requested for 1 feed.')
+            ->assertSuccessful();
+
+        Queue::assertPushed(SyncFeed::class, 1);
+        Queue::assertPushed(SyncFeed::class, fn (SyncFeed $job): bool => $job->feedId === $other->id);
+        Http::assertNothingSent();
+    }
+
+    public function test_queue_option_rejects_an_unknown_id(): void
+    {
+        Queue::fake();
+
+        $this->artisan('feed:sync', ['feed' => '999', '--queue' => true])
+            ->expectsOutput('No feed has that ID.')
+            ->assertExitCode(1);
+
+        Queue::assertNothingPushed();
+    }
+
+    public function test_queue_option_succeeds_when_there_are_no_feeds(): void
+    {
+        Queue::fake();
+
+        $this->artisan('feed:sync', ['--queue' => true])
+            ->expectsOutput('There are no feeds yet.')
+            ->assertSuccessful();
+
+        Queue::assertNothingPushed();
     }
 
     private function feed(string $url = self::URL): Feed

@@ -491,6 +491,36 @@ class CalendarParserTest extends TestCase
         }
     }
 
+    public function test_frees_the_document_of_an_accepted_feed(): void
+    {
+        $definitions = $events = [];
+
+        foreach (range(1, CalendarParser::MAX_TIMEZONES) as $i) {
+            $location = str_repeat('x', 18_000);
+            $definitions[] = "BEGIN:VTIMEZONE\nTZID:Zone-{$i}\nX-LIC-LOCATION:{$location}\nEND:VTIMEZONE";
+            $events[] = self::vevent("UID:{$i}", "DTSTART;TZID=Zone-{$i}:20270120T100000");
+        }
+
+        $contents = self::calendar(...$definitions, ...$events, ...array_fill(0, 20_000, 'X-A:1'));
+        $parser = Container::getInstance()->make(CalendarParser::class);
+        $timezone = new DateTimeZone('Europe/Athens');
+        // Once first, so that classes and lookup tables are already loaded.
+        $parser->parse($contents, $timezone);
+        gc_disable();
+
+        try {
+            $before = memory_get_usage();
+
+            $calendar = $parser->parse($contents, $timezone);
+
+            $this->assertCount(CalendarParser::MAX_TIMEZONES, $calendar->events);
+            unset($calendar);
+            $this->assertLessThan(100_000, memory_get_usage() - $before);
+        } finally {
+            gc_enable();
+        }
+    }
+
     /**
      * @return array<string, array{string}>
      */
