@@ -8,6 +8,7 @@ use App\Models\Feed;
 use App\Models\Property;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
@@ -92,8 +93,11 @@ class FeedRemoveTest extends TestCase
     {
         // Tests hide PHP deprecations by default; this one must see them.
         $this->withoutDeprecationHandling();
+        // MySQL does not reuse IDs between tests, so ID 1 is set here.
         $feed = $this->feed();
-        $this->assertSame(1, $feed->id);
+        // The bookings are removed first, because they point at the old ID.
+        $feed->bookings()->delete();
+        DB::table('feeds')->where('id', $feed->id)->update(['id' => 1]);
 
         $this->artisan('feed:remove', ['feed' => 1, '--force' => true])->assertSuccessful();
 

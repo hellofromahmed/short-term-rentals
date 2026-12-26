@@ -81,14 +81,15 @@ class FeedUpdateTest extends TestCase
     {
         // Tests hide PHP deprecations by default; this one must see them.
         $this->withoutDeprecationHandling();
+        // MySQL does not reuse IDs between tests, so ID 1 is set here.
         $feed = $this->feed();
-        $this->assertSame(1, $feed->id);
+        DB::table('feeds')->where('id', $feed->id)->update(['id' => 1]);
 
         $this->artisan('feed:update', ['feed' => 1])
             ->expectsQuestion('Feed URL', self::NEW_URL)
             ->assertSuccessful();
 
-        $this->assertSame(self::NEW_URL, $feed->fresh()->url);
+        $this->assertSame(self::NEW_URL, Feed::query()->findOrFail(1)->url);
     }
 
     public function test_clears_an_error_written_while_the_prompt_was_open(): void
