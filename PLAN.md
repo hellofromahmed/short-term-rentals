@@ -50,6 +50,8 @@ The importer throws, and writes neither bookings nor feed status, when:
 - it has over 2,000 events or 50 timezone definitions, or an event inside another component
 - the property timezone is not valid, or the database fails (reported apart, so it can be retried)
 
+A download also writes nothing, to bookings or feed status, when the feed's link was replaced or the feed removed while it ran.
+
 ### Events
 - A missing, repeated, empty, non-text, non-UTF-8 or over-512-byte UID skips the event. All but over-512 also stop that run cancelling absent bookings.
 - A UID with `RRULE`, `RDATE` or `RECURRENCE-ID` is skipped. A lone `EXDATE` is ignored.

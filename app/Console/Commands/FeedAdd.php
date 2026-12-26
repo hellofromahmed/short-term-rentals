@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Console\Commands\Concerns\ReadsFeedInput;
 use App\Ical\FeedFetcher;
 use App\Models\Property;
 use Illuminate\Console\Attributes\Description;
@@ -9,8 +10,6 @@ use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Validator;
-use Symfony\Component\Console\Exception\MissingInputException;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 use Throwable;
 
@@ -22,10 +21,12 @@ use Throwable;
 #[Description('Add a calendar feed to a property; the URL is asked for')]
 class FeedAdd extends Command
 {
+    use ReadsFeedInput;
+
     public function handle(FeedFetcher $fetcher): int
     {
-        $id = $this->argument('property');
-        $property = ctype_digit($id) ? Property::find($id) : null;
+        $id = $this->readId($this->argument('property'));
+        $property = $id === null ? null : Property::find($id);
 
         if ($property === null) {
             $this->error('No property has that ID.');
@@ -54,32 +55,9 @@ class FeedAdd extends Command
 
     private function addFeed(Property $property, FeedFetcher $fetcher): int
     {
-        try {
-            $url = trim((string) $this->secret('Feed URL', false));
-        } catch (MissingInputException) {
-            $url = '';
-        }
+        $url = $this->askForFeedUrl($fetcher);
 
-        $validator = Validator::make(
-            ['url' => $url],
-            ['url' => ['required', 'string', 'url:http,https', 'max:2048']],
-            [
-                'url.required' => 'No feed URL given.',
-                'url.url' => 'The feed URL must be an http:// or https:// URL.',
-                'url.max' => 'The feed URL must be at most 2048 characters.',
-            ],
-        );
-
-        if ($validator->fails()) {
-            $this->error($validator->errors()->first());
-
-            return self::FAILURE;
-        }
-
-        // A link that could never sync is not stored.
-        if (! $fetcher->allows($url)) {
-            $this->error(FeedFetcher::NOT_ALLOWED);
-
+        if ($url === null) {
             return self::FAILURE;
         }
 

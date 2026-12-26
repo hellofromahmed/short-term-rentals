@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Console\Commands\Concerns\ReadsFeedInput;
 use App\Ical\FeedImportException;
 use App\Ical\FeedSynchronizer;
 use App\Ical\ImportResult;
@@ -24,12 +25,16 @@ use Symfony\Component\Console\Formatter\OutputFormatter;
 #[Description('Download and import one feed, or all of them')]
 class FeedSync extends Command
 {
+    use ReadsFeedInput;
+
     public function handle(FeedSynchronizer $synchronizer): int
     {
-        $id = $this->argument('feed');
+        $argument = $this->argument('feed');
 
-        if ($id !== null) {
-            $feed = ctype_digit($id) ? Feed::find($id) : null;
+        // No argument means all feeds, which is not the same as a bad ID.
+        if ($argument !== null) {
+            $id = $this->readId($argument);
+            $feed = $id === null ? null : Feed::find($id);
 
             if ($feed === null) {
                 $this->error('No feed has that ID.');

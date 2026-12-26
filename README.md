@@ -2,7 +2,7 @@
 
 A host who lists one property on several sites can get double-booked. This app imports the iCal feeds, detects overlapping bookings and sends an email. It is built with Laravel and queues. See [PLAN.md](PLAN.md) for the scope.
 
-**Status:** early development. You can add properties and feeds and import their bookings by command. Feeds are synced on a schedule. Overlap detection and email are not built yet.
+**Status:** early development. You can add properties, manage their feeds and import the bookings by command. Feeds are synced on a schedule. Overlapping bookings are detected and stored after a sync; email is not built yet.
 
 ## Run it locally
 
@@ -117,6 +117,25 @@ rm ~/feed-url.txt
 
 Feeds are synced on a schedule, so `feed:sync` is only needed when you want fresh bookings right away. A failed sync keeps the existing bookings.
 
+### Managing feeds
+
+```bash
+vendor/bin/sail artisan feed:list                                    # ID, property, last sync, active bookings, last error
+vendor/bin/sail artisan feed:update 1                                # 1 is the feed ID; asks for the new URL
+vendor/bin/sail artisan feed:remove 1                                # asks first; add --force to skip the question
+```
+
+None of these prints a URL. In `feed:list`, the last sync is in UTC, and a booking is active when it is not cancelled and ends after today in the property's timezone.
+
+`feed:update` replaces the link and keeps the feed's ID and bookings. It takes the URL the same way `feed:add` does, from the hidden prompt or standard input, and clears the last sync time and error. The bookings change only at the next successful sync of the new link: a booking with the same event ID stays, and a future booking that the new calendar does not list is cancelled. If the calendar holds an event without a usable ID, that sync cancels no unlisted bookings.
+
+- Check the link before you give it. A wrong link that is still a valid calendar with events cancels your future bookings at the next sync. Giving the right link and syncing again brings back those whose event IDs match.
+- A new link that serves a calendar with no events cancels nothing, so the old future bookings stay active.
+
+`feed:remove` permanently deletes the feed, all its bookings (past ones too) and their conflicts. If you answer no, or run it with `--no-interaction` and without `--force`, nothing is deleted and it exits with status 1.
+
+A sync that is already downloading when you change or remove a feed imports nothing.
+
 ### Scheduled syncing
 
 While the stack is running, the `scheduler` service asks the queue worker to sync every feed every 15 minutes. It downloads nothing itself; the jobs are those of [queued syncing](#queued-syncing). A feed that keeps failing is tried again each time; it is not paused.
@@ -144,13 +163,12 @@ This downloads nothing itself. It requests one job per feed and the queue worker
 Limits:
 
 - A feed must be at a public address. Links to loopback, private network and other reserved addresses, such as your database or Redis, are refused. The same applies to every redirect.
-- Only ports 80 and 443 are allowed, and a link cannot hold a `user:password@` login. `feed:add` refuses such links; where a host name points is checked at each sync.
+- Only ports 80 and 443 are allowed, and a link cannot hold a `user:password@` login. `feed:add` and `feed:update` refuse such links; where a host name points is checked at each sync.
 - A host name with non-ASCII characters must be written in its punycode (`xn--`) form.
 - Up to 3 redirects are followed, but never from `https://` to `http://`.
 - Downloads use no proxy, so a machine that reaches the internet only through one cannot sync.
 - A download, redirects included, is given 20 seconds.
 - A feed larger than 1 MiB is refused.
-- A feed cannot be edited or removed yet.
 
 ## Checks
 

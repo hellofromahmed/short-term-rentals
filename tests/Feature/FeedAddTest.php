@@ -268,6 +268,23 @@ class FeedAddTest extends TestCase
         ];
     }
 
+    public function test_accepts_an_integer_property_id(): void
+    {
+        // Tests hide PHP deprecations by default; this one must see them.
+        $this->withoutDeprecationHandling();
+
+        // Arrange: one property. Nothing is downloaded, so no HTTP fake is needed.
+        $property = Property::factory()->create();
+
+        // Act: the ID is an integer, and the test answers the hidden prompt.
+        $this->artisan('feed:add', ['property' => $property->id])
+            ->expectsQuestion('Feed URL', self::URL)
+            ->assertSuccessful();
+
+        // Assert: the feed was stored for that property.
+        $this->assertSame($property->id, Feed::sole()->property_id);
+    }
+
     /**
      * Runs the command against a real input stream, which `artisan()` replaces with a mock.
      *

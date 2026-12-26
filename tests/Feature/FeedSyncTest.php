@@ -77,6 +77,19 @@ class FeedSyncTest extends TestCase
         Queue::assertNotPushed(SyncFeed::class);
     }
 
+    public function test_accepts_an_integer_id(): void
+    {
+        // Tests hide PHP deprecations by default; this one must see them.
+        $this->withoutDeprecationHandling();
+
+        // Arrange: one feed, and a fake calendar for its link.
+        $feed = $this->feed();
+        Http::fake([self::URL => Http::response(file_get_contents(base_path('tests/Fixtures/ical/airbnb.ics')))]);
+
+        // Act and assert: the ID is an integer, as Artisan::call() may pass it.
+        $this->artisan('feed:sync', ['feed' => $feed->id])->assertSuccessful();
+    }
+
     public function test_syncs_all_feeds_and_prints_the_import_notes(): void
     {
         $this->feed();
@@ -440,6 +453,62 @@ class FeedSyncTest extends TestCase
         $this->artisan('feed:sync')->assertExitCode(1);
 
         $this->assertSame($message, $feed->fresh()->last_error);
+    }
+
+    public function test_a_failure_of_a_link_replaced_while_downloading_is_not_stored(): void
+    {
+        $feed = $this->feed();
+        Http::fake([self::URL => function () use ($feed) {
+            // What `feed:update` does while this download is running.
+            Feed::query()->findOrFail($feed->id)->update(['url' => self::OTHER_URL]);
+
+            return Http::response('', 404);
+        }]);
+
+        $this->artisan('feed:sync')->assertExitCode(1);
+
+        $this->assertNull($feed->fresh()->last_error);
+    }
+
+    public function test_imports_nothing_when_the_link_was_replaced_while_downloading(): void
+    {
+        $feed = $this->feed();
+        Http::fake([self::URL => function () use ($feed) {
+            Feed::query()->findOrFail($feed->id)->update(['url' => self::OTHER_URL]);
+
+            return Http::response(self::calendar(self::stay('a@example.test', '20270120', '20270122')));
+        }]);
+
+        $this->artisan('feed:sync')
+            ->expectsOutput(
+                "Feed {$feed->id} (Beach flat): "
+                    .'The feed changed or was removed while it was syncing, so nothing was imported.',
+            )
+            ->assertExitCode(1);
+
+        $this->assertSame(0, Booking::count());
+        $this->assertNull($feed->fresh()->last_synced_at);
+        $this->assertNull($feed->fresh()->last_error);
+    }
+
+    public function test_a_feed_removed_while_downloading_ends_without_an_error_log(): void
+    {
+        $feed = $this->feed();
+        Http::fake([self::URL => function () use ($feed) {
+            Feed::query()->findOrFail($feed->id)->delete();
+
+            return Http::response(self::calendar(self::stay('a@example.test', '20270120', '20270122')));
+        }]);
+
+        $this->artisan('feed:sync')
+            ->expectsOutput(
+                "Feed {$feed->id} (Beach flat): "
+                    .'The feed changed or was removed while it was syncing, so nothing was imported.',
+            )
+            ->assertExitCode(1);
+
+        $this->assertDatabaseCount('bookings', 0);
+        $this->assertSame([], $this->logged);
     }
 
     public function test_queue_option_requests_one_job_per_feed_and_downloads_nothing(): void

@@ -74,7 +74,11 @@ class FeedSynchronizer
     {
         try {
             // Not through the model, which skips a write when the value it loaded already matches.
-            Feed::query()->whereKey($feed->getKey())->update(['last_error' => $failure->getMessage()]);
+            // The hash keeps the failure of a link that was replaced meanwhile off the feed.
+            Feed::query()
+                ->where('url_hash', $feed->url_hash)
+                ->whereKey($feed->getKey())
+                ->update(['last_error' => $failure->getMessage()]);
         } catch (Throwable $exception) {
             $this->logFailure('Saving the feed error failed.', $feed, $exception);
         }

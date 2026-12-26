@@ -108,8 +108,9 @@ class SyncFeed implements ShouldBeUnique, ShouldQueue
         try {
             $synchronizer->sync($feed);
         } catch (FeedImportException $exception) {
-            // Deleted while it was syncing: there is nothing left to retry or report.
-            if (! Feed::query()->whereKey($this->feedId)->exists()) {
+            // Removed, or given another link, while it was syncing: there is nothing to retry or
+            // report, because the failure belongs to a link the feed no longer has.
+            if (! Feed::query()->where('url_hash', $feed->url_hash)->whereKey($this->feedId)->exists()) {
                 return;
             }
 
