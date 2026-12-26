@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\Console\Input\StringInput;
 use Symfony\Component\Console\Output\BufferedOutput;
+use Symfony\Component\Console\Output\OutputInterface;
 use Tests\TestCase;
 
 /**
@@ -30,7 +31,7 @@ class FeedArgumentsTest extends TestCase
         Event::listen(function (MessageLogged $event) use (&$logged): void {
             $logged[] = $event->message.' '.var_export($event->context, true);
         });
-        $output = new BufferedOutput;
+        $output = new BufferedOutput(OutputInterface::VERBOSITY_NORMAL);
 
         $exitCode = $this->app->make(Kernel::class)->handle(new StringInput($command.' '.self::URL), $output);
 
