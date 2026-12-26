@@ -11,13 +11,22 @@ use Symfony\Component\Console\Formatter\OutputFormatter;
 
 /**
  * The feed URL is a secret, so neither it nor its hash is even loaded.
+ *
+ * `extra` catches arguments typed by mistake. Without it, Symfony's error repeats the first one,
+ * which could be a URL, on screen and in the log. Commands with arguments of their own do not.
  */
-#[Signature('feed:list')]
+#[Signature('feed:list {extra?* : Not used}')]
 #[Description('List the feeds with their sync status')]
 class FeedList extends Command
 {
     public function handle(): int
     {
+        if ($this->argument('extra') !== []) {
+            $this->error('feed:list takes no arguments.');
+
+            return self::FAILURE;
+        }
+
         $feeds = Feed::query()
             ->with('property:id,name,timezone')
             ->orderBy('id')
