@@ -77,6 +77,19 @@ class FeedSyncTest extends TestCase
         Queue::assertNotPushed(SyncFeed::class);
     }
 
+    public function test_accepts_an_integer_id(): void
+    {
+        // Tests hide PHP deprecations by default; this one must see them.
+        $this->withoutDeprecationHandling();
+
+        // Arrange: one feed, and a fake calendar for its link.
+        $feed = $this->feed();
+        Http::fake([self::URL => Http::response(file_get_contents(base_path('tests/Fixtures/ical/airbnb.ics')))]);
+
+        // Act and assert: the ID is an integer, as Artisan::call() may pass it.
+        $this->artisan('feed:sync', ['feed' => $feed->id])->assertSuccessful();
+    }
+
     public function test_syncs_all_feeds_and_prints_the_import_notes(): void
     {
         $this->feed();

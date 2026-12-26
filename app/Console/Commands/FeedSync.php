@@ -29,7 +29,7 @@ class FeedSync extends Command
         $id = $this->argument('feed');
 
         if ($id !== null) {
-            $feed = ctype_digit($id) ? Feed::find($id) : null;
+            $feed = ctype_digit((string) $id) ? Feed::find($id) : null;
 
             if ($feed === null) {
                 $this->error('No feed has that ID.');

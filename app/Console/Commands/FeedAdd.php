@@ -25,7 +25,7 @@ class FeedAdd extends Command
     public function handle(FeedFetcher $fetcher): int
     {
         $id = $this->argument('property');
-        $property = ctype_digit($id) ? Property::find($id) : null;
+        $property = ctype_digit((string) $id) ? Property::find($id) : null;
 
         if ($property === null) {
             $this->error('No property has that ID.');
