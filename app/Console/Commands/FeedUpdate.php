@@ -8,7 +8,10 @@ use App\Models\Feed;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 /**
  * Gives a feed a new link and keeps its ID and bookings. The next sync of the new link decides what
@@ -29,6 +32,27 @@ class FeedUpdate extends Command
             return $this->unknownFeed();
         }
 
+        try {
+            return $this->updateFeed($id, $fetcher);
+        } catch (UniqueConstraintViolationException) {
+            // The unique index decides, because checking first and saving after could race.
+            $this->error('This property already has that feed.');
+        } catch (Throwable $exception) {
+            // Never the message or the object: either can hold the URL.
+            Log::error('Updating a feed failed.', [
+                'feed_id' => $id,
+                'exception' => $exception::class,
+                'file' => $exception->getFile(),
+                'line' => $exception->getLine(),
+            ]);
+            $this->error('The feed could not be updated because of an unexpected error.');
+        }
+
+        return self::FAILURE;
+    }
+
+    private function updateFeed(int $id, FeedFetcher $fetcher): int
+    {
         $url = $this->askForFeedUrl($fetcher);
 
         if ($url === null) {
