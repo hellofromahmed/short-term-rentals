@@ -470,6 +470,27 @@ class FeedSyncTest extends TestCase
         $this->assertNull($feed->fresh()->last_error);
     }
 
+    public function test_imports_nothing_when_the_link_was_replaced_while_downloading(): void
+    {
+        $feed = $this->feed();
+        Http::fake([self::URL => function () use ($feed) {
+            Feed::query()->findOrFail($feed->id)->update(['url' => self::OTHER_URL]);
+
+            return Http::response(self::calendar(self::stay('a@example.test', '20270120', '20270122')));
+        }]);
+
+        $this->artisan('feed:sync')
+            ->expectsOutput(
+                "Feed {$feed->id} (Beach flat): "
+                    .'The feed changed or was removed while it was syncing, so nothing was imported.',
+            )
+            ->assertExitCode(1);
+
+        $this->assertSame(0, Booking::count());
+        $this->assertNull($feed->fresh()->last_synced_at);
+        $this->assertNull($feed->fresh()->last_error);
+    }
+
     public function test_queue_option_requests_one_job_per_feed_and_downloads_nothing(): void
     {
         Queue::fake();

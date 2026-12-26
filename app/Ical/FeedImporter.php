@@ -67,13 +67,25 @@ class FeedImporter
     /**
      * Runs inside a transaction. The feed row is locked before the bookings are read, so two
      * imports of one feed run one after the other.
+     *
+     * The download took place without a lock, so the link may have been replaced or removed since.
+     * The hash is checked again under the lock, and nothing is written unless it still matches.
+     *
+     * @throws FeedImportException
      */
     private function reconcile(
         Feed $feed,
         #[\SensitiveParameter] ParsedCalendar $calendar,
         DateTimeZone $timezone,
     ): ImportResult {
-        $lockedFeed = Feed::query()->lockForUpdate()->findOrFail($feed->getKey());
+        $lockedFeed = Feed::query()->lockForUpdate()->find($feed->getKey());
+
+        if ($lockedFeed === null || $lockedFeed->url_hash !== $feed->url_hash) {
+            throw new FeedImportException(
+                'The feed changed or was removed while it was syncing, so nothing was imported.',
+            );
+        }
+
         $today = CarbonImmutable::now($timezone)->toDateString();
 
         $bookings = $lockedFeed->bookings()
