@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Console\Commands\FeedUpdate;
 use App\Ical\HostResolver;
 use App\Models\Booking;
+use App\Models\Conflict;
 use App\Models\Feed;
 use App\Models\Property;
 use Closure;
@@ -22,10 +23,12 @@ use RuntimeException;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\BufferedOutput;
 use Symfony\Component\Console\Output\OutputInterface;
+use Tests\BuildsCalendars;
 use Tests\TestCase;
 
 class FeedUpdateTest extends TestCase
 {
+    use BuildsCalendars;
     use RefreshDatabase;
 
     private const OLD_URL = 'https://calendar.example.test/old-marker.ics?s=1';
@@ -279,6 +282,52 @@ class FeedUpdateTest extends TestCase
         ];
     }
 
+    public function test_a_new_link_with_the_same_uids_keeps_the_same_bookings(): void
+    {
+        $this->travelTo('2027-01-10 12:00:00');
+        $contents = self::calendar(
+            self::stay('a@example.test', '20270120', '20270122'),
+            self::stay('b@example.test', '20270210', '20270212'),
+        );
+        Http::fake([self::OLD_URL => Http::response($contents), self::NEW_URL => Http::response($contents)]);
+        $feed = $this->feed();
+        $this->artisan('feed:sync', ['feed' => $feed->id])->assertSuccessful();
+        $ids = Booking::query()->orderBy('id')->pluck('id')->all();
+
+        $this->updateLink($feed);
+        $this->artisan('feed:sync', ['feed' => $feed->id])->assertSuccessful();
+
+        $this->assertCount(2, $ids);
+        $this->assertSame($ids, Booking::query()->orderBy('id')->pluck('id')->all());
+        $this->assertSame(0, Booking::query()->whereNotNull('cancelled_at')->count());
+    }
+
+    public function test_a_new_link_with_other_uids_cancels_the_old_future_bookings_and_their_conflicts(): void
+    {
+        $this->travelTo('2027-01-10 12:00:00');
+        Http::fake([
+            self::OLD_URL => Http::response(self::calendar(
+                self::stay('past@example.test', '20270101', '20270103'),
+                self::stay('old@example.test', '20270120', '20270125'),
+            )),
+            self::NEW_URL => Http::response(self::calendar(self::stay('new@example.test', '20270301', '20270303'))),
+        ]);
+        $feed = $this->feed();
+        $other = Feed::factory()->for($feed->property)->create();
+        Booking::factory()->for($other)->create(['starts_on' => '2027-01-22', 'ends_on' => '2027-01-28']);
+        // The sync queues conflict detection, which tests run at once.
+        $this->artisan('feed:sync', ['feed' => $feed->id])->assertSuccessful();
+        $this->assertNull(Conflict::sole()->resolved_at);
+
+        $this->updateLink($feed);
+        $this->artisan('feed:sync', ['feed' => $feed->id])->assertSuccessful();
+
+        $this->assertNotNull(Booking::query()->where('uid', 'old@example.test')->sole()->cancelled_at);
+        $this->assertNull(Booking::query()->where('uid', 'past@example.test')->sole()->cancelled_at);
+        $this->assertNull(Booking::query()->where('uid', 'new@example.test')->sole()->cancelled_at);
+        $this->assertNotNull(Conflict::sole()->resolved_at);
+    }
+
     /**
      * A test cannot type slowly, but it can change the row just after the command first loads it,
      * which is before the prompt.
@@ -293,6 +342,13 @@ class FeedUpdateTest extends TestCase
                 $change();
             }
         });
+    }
+
+    private function updateLink(Feed $feed): void
+    {
+        $this->artisan('feed:update', ['feed' => $feed->id])
+            ->expectsQuestion('Feed URL', self::NEW_URL)
+            ->assertSuccessful();
     }
 
     /**
