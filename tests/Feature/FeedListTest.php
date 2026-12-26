@@ -77,6 +77,20 @@ class FeedListTest extends TestCase
         $this->assertStringNotContainsString(Feed::hashUrl(self::URL), $output);
     }
 
+    public function test_loads_neither_the_url_nor_its_hash(): void
+    {
+        $this->feed('Beach flat');
+        $loaded = [];
+        Feed::retrieved(function (Feed $feed) use (&$loaded): void {
+            $loaded[] = array_keys($feed->getAttributes());
+        });
+
+        $this->artisan('feed:list')->assertSuccessful();
+
+        $this->assertCount(1, $loaded);
+        $this->assertSame([], array_intersect(['url', 'url_hash'], $loaded[0]));
+    }
+
     public function test_says_when_there_are_no_feeds(): void
     {
         $this->artisan('feed:list')
