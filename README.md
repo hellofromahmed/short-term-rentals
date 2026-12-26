@@ -2,7 +2,7 @@
 
 A host who lists one property on several sites can get double-booked. This app imports the iCal feeds, detects overlapping bookings and sends an email. It is built with Laravel and queues. See [PLAN.md](PLAN.md) for the scope.
 
-**Status:** early development. You can add properties, manage their feeds and import the bookings by command. Feeds are synced on a schedule. Overlap detection and email are not built yet.
+**Status:** early development. You can add properties, manage their feeds and import the bookings by command. Feeds are synced on a schedule. Overlapping bookings are detected and stored after a sync; email is not built yet.
 
 ## Run it locally
 
@@ -127,7 +127,7 @@ vendor/bin/sail artisan feed:remove 1                                # asks firs
 
 None of these prints a URL. In `feed:list`, the last sync is in UTC, and a booking is active when it is not cancelled and ends after today in the property's timezone.
 
-`feed:update` replaces the link and keeps the feed's ID and bookings. It takes the URL the same way `feed:add` does, from the hidden prompt or standard input, and clears the last sync time and error. The bookings change only at the next successful sync of the new link: a booking with the same event ID stays, and a future booking that the new calendar does not list is cancelled.
+`feed:update` replaces the link and keeps the feed's ID and bookings. It takes the URL the same way `feed:add` does, from the hidden prompt or standard input, and clears the last sync time and error. The bookings change only at the next successful sync of the new link: a booking with the same event ID stays, and a future booking that the new calendar does not list is cancelled. If the calendar holds an event without a usable ID, that sync cancels no unlisted bookings.
 
 - Check the link before you give it. A wrong link that is still a valid calendar with events cancels your future bookings at the next sync. Giving the right link and syncing again brings back those whose event IDs match.
 - A new link that serves a calendar with no events cancels nothing, so the old future bookings stay active.
