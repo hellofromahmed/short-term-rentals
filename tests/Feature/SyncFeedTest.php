@@ -163,6 +163,22 @@ class SyncFeedTest extends TestCase
         return ['then imports' => [200], 'then refused' => [404], 'then unavailable' => [503]];
     }
 
+    #[DataProvider('statusesAroundADeletion')]
+    public function test_ends_quietly_for_a_link_replaced_while_it_downloads(int $status): void
+    {
+        $feed = $this->feed();
+        Http::fake([self::URL => function () use ($feed, $status) {
+            Feed::query()->findOrFail($feed->id)->update(['url' => self::OTHER_URL]);
+
+            return Http::response(self::calendar(), $status);
+        }]);
+
+        $job = $this->runJob($feed->id);
+
+        $job->assertNotFailed()->assertNotReleased();
+        $this->assertNull($feed->fresh()->last_error);
+    }
+
     public function test_replaces_an_error_from_outside_the_sync_with_a_fixed_one(): void
     {
         $feed = $this->feed();
