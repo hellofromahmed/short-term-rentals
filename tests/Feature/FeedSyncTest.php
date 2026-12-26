@@ -455,6 +455,21 @@ class FeedSyncTest extends TestCase
         $this->assertSame($message, $feed->fresh()->last_error);
     }
 
+    public function test_a_failure_of_a_link_replaced_while_downloading_is_not_stored(): void
+    {
+        $feed = $this->feed();
+        Http::fake([self::URL => function () use ($feed) {
+            // What `feed:update` does while this download is running.
+            Feed::query()->findOrFail($feed->id)->update(['url' => self::OTHER_URL]);
+
+            return Http::response('', 404);
+        }]);
+
+        $this->artisan('feed:sync')->assertExitCode(1);
+
+        $this->assertNull($feed->fresh()->last_error);
+    }
+
     public function test_queue_option_requests_one_job_per_feed_and_downloads_nothing(): void
     {
         Queue::fake();
