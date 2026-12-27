@@ -365,7 +365,7 @@ class FeedImportTest extends TestCase
     {
         $feed = $this->feed();
         $feed->update(['last_synced_at' => '2027-01-09 12:00:00']);
-        $this->fill($feed, 3999);
+        $this->fill($feed, 3998);
         $this->booking($feed, 'moved@example.test', '2027-03-01', '2027-03-03');
         $this->booking($feed, 'cancelled@example.test', '2027-03-05', '2027-03-07');
         $before = $this->rows();

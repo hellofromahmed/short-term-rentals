@@ -451,7 +451,7 @@ class ConflictDetectionTest extends TestCase
 
     public function test_above_the_booking_limit_only_resolves_conflicts_that_no_longer_hold(): void
     {
-        $this->fill(9993);
+        $this->fill(10001);
         // Dated after the filler, so these sort after the first 10,001 rows.
         $valid = $this->conflict(
             $this->booking($this->first, '2029-02-01', '2029-02-05'),
@@ -460,6 +460,16 @@ class ConflictDetectionTest extends TestCase
         $stale = $this->conflict(
             $this->booking($this->first, '2029-03-01', '2029-03-05'),
             $this->booking($this->second, '2029-03-05', '2029-03-08'),
+        );
+        // Both pairs overlap, but one stay is cancelled and another has ended.
+        $cancelled = $this->conflict(
+            $this->booking($this->first, '2029-06-01', '2029-06-05'),
+            $this->booking($this->second, '2029-06-03', '2029-06-08'),
+        );
+        $cancelled->bookingA->update(['cancelled_at' => now()]);
+        $ended = $this->conflict(
+            $this->booking($this->first, '2027-01-01', '2027-01-05'),
+            $this->booking($this->second, '2027-01-03', '2027-01-08'),
         );
         $resolved = $this->conflict(
             $this->booking($this->first, '2029-04-01', '2029-04-05'),
@@ -478,9 +488,11 @@ class ConflictDetectionTest extends TestCase
 
         $this->detect();
 
-        $this->assertDatabaseCount('conflicts', 3);
+        $this->assertDatabaseCount('conflicts', 5);
         $this->assertNull($valid->fresh()->resolved_at);
         $this->assertNotNull($stale->fresh()->resolved_at);
+        $this->assertNotNull($cancelled->fresh()->resolved_at);
+        $this->assertNotNull($ended->fresh()->resolved_at);
         $this->assertSame('2027-01-09 12:00:00', $resolved->fresh()->resolved_at->toDateTimeString());
         // The bookings are loaded once, and only by ID.
         $this->assertCount(1, $loads);
