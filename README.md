@@ -1,8 +1,8 @@
 # Short-term rentals calendar sync
 
-A host who lists one property on several sites can get double-booked. This app imports the iCal feeds, detects overlapping bookings and sends an email. It is built with Laravel and queues. See [PLAN.md](PLAN.md) for the scope.
+A host who lists one property on several sites can get double-booked. This app imports the iCal feeds, detects overlapping bookings and emails the host. It is built with Laravel and queues. See [PLAN.md](PLAN.md) for the scope.
 
-**Status:** early development. You can add properties, manage their feeds and import the bookings by command. Feeds are synced on a schedule. Overlapping bookings are detected and stored after a sync; email is not built yet.
+**Status:** early development. You can add properties, manage their feeds and import the bookings by command. Feeds are synced on a schedule. Overlapping bookings are detected after a sync, and the host is emailed about new ones. Email goes to a local fake inbox only.
 
 ## Run it locally
 
@@ -21,7 +21,7 @@ vendor/bin/sail restart queue scheduler  # so both read the new key
 vendor/bin/sail artisan migrate
 ```
 
-The app is then on http://localhost:8000. After that, `vendor/bin/sail up -d` starts everything and `vendor/bin/sail stop` stops it. `vendor/bin/sail logs queue` shows the worker output.
+The app is then on http://localhost:8000, and the local inbox for its email on http://localhost:8025. After that, `vendor/bin/sail up -d` starts everything and `vendor/bin/sail stop` stops it. `vendor/bin/sail logs queue` shows the worker output.
 
 The worker runs `queue:work`, which keeps the app loaded. After changing code, run `vendor/bin/sail restart queue`, or the worker keeps running the old version. After changing `.env`, run `vendor/bin/sail restart queue scheduler`. A change to `compose.yaml` needs `vendor/bin/sail up -d`, because `restart` does not apply it.
 
@@ -32,6 +32,13 @@ All services come back by themselves after Docker or the computer restarts. `ven
 1. Set `LOG_STACK=daily` in your `.env`. An `.env` that says `single` keeps writing one log file that is never rotated.
 2. Run `vendor/bin/sail up -d` once. It adds the `scheduler` service and applies the restart policy.
 3. Run `vendor/bin/sail restart queue scheduler`.
+
+For conflict emails, do this in order, before you give any property an address:
+
+1. In your `.env`, set `MAIL_MAILER=smtp`, `MAIL_HOST=mailpit` and `MAIL_PORT=1025`. The old `log` mailer writes addresses and messages into the log files.
+2. Run `vendor/bin/sail up -d` (it adds the `mailpit` service), `vendor/bin/sail artisan migrate` and `vendor/bin/sail restart queue scheduler`.
+3. Check that `vendor/bin/sail artisan config:show mail.default` says `smtp`.
+4. Only then set addresses with `property:email`.
 
 The old `storage/logs/laravel.log` is left in place; delete it when you no longer need it. Feeds are then fetched without any command from you.
 
@@ -63,6 +70,9 @@ QUEUE_CONNECTION=redis
 CACHE_STORE=redis
 REDIS_HOST=redis
 LOG_STACK=daily
+MAIL_MAILER=smtp
+MAIL_HOST=mailpit
+MAIL_PORT=1025
 ```
 
 Then start the stack and migrate the MySQL database. Data in an earlier SQLite database is not copied.
@@ -100,7 +110,7 @@ Use only fake data locally, because Boost's database and log tools put rows and 
 With the stack running and the database migrated, add a property, give it a feed and import the bookings.
 
 ```bash
-vendor/bin/sail artisan property:add "Sea View Flat" Europe/Athens   # prints the property ID
+vendor/bin/sail artisan property:add "Sea View Flat" Europe/Athens --email=host@example.com   # prints the property ID
 vendor/bin/sail artisan feed:add 1                                   # 1 is the property ID; asks for the URL
 vendor/bin/sail artisan feed:sync 1                                  # 1 is the feed ID; omit it to sync all feeds
 ```
@@ -116,6 +126,32 @@ rm ~/feed-url.txt
 ```
 
 Feeds are synced on a schedule, so `feed:sync` is only needed when you want fresh bookings right away. A failed sync keeps the existing bookings.
+
+### Conflict emails
+
+A property gets conflict emails once it has an address. Give it with `--email=` when you add the property, or set and replace it later:
+
+```bash
+vendor/bin/sail artisan property:email 1 host@example.com           # 1 is the property ID
+```
+
+Use only fake addresses locally. No command prints an address back, so if you mistype one, run the command again. An address cannot be removed yet. Write `--email=host@example.com` with the `=`; a bare `--email` counts as leaving it out.
+
+- Every 5 minutes the scheduler runs `conflict:notify`, and the queue worker sends one email per property with all the conflicts that are waiting. Read it in the local inbox, http://localhost:8025.
+- A new conflict first waits 30 minutes, so that the other calendar is read again and a false alarm can disappear. This does not cover how long another booking site takes to refresh its own calendar, which can be hours.
+- To change the wait, set `CONFLICT_NOTIFY_AFTER_MINUTES` in `.env` and run `vendor/bin/sail restart queue scheduler`. Keep it longer than `FEED_SYNC_INTERVAL`.
+- An email lists the 50 earliest conflicts and summarises the rest per pair of calendars. A calendar's number is its feed ID in `feed:list`.
+- A conflict is emailed once, and again if it goes away and comes back. An email **may arrive more than once**, for example when the worker dies just after sending it.
+- A new address is told about all open conflicts. While a property has no address, they wait.
+- If the mail server is down, the conflicts stay unsent and are tried again.
+
+There is no limit on emails per hour yet. **Do not configure a real mail provider, or release the app, until there is one** ([#33](https://github.com/hellofromahmed/short-term-rentals/issues/33)).
+
+#### Check a feed before you rely on it
+
+Some calendars give their events new IDs on every download. Each sync then replaces the bookings, so a conflict is never old enough to be emailed: **you are not told about that double booking**. To check a feed, run `feed:sync` with its ID twice. On an unchanged calendar the second run reports `0 created` and `0 cancelled`. A calendar that changes its IDs less often can pass this check.
+
+Setting `CONFLICT_NOTIFY_AFTER_MINUTES=0` sends those conflicts, but then the same ones are emailed again and again. A `FEED_SYNC_INTERVAL` as long as the wait can do the same, and also sends conflicts before both calendars were read again.
 
 ### Managing feeds
 

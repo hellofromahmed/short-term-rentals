@@ -7,7 +7,7 @@ A host lists one property on several sites. If the calendars are not in sync, tw
 - Properties, each with several iCal feed URLs
 - Import feeds on a schedule, using queued jobs
 - Store bookings without duplicates; handle changed and removed bookings
-- Detect overlapping bookings and send one email per new conflict
+- Detect overlapping bookings and email the host about new conflicts, grouped per property
 - Artisan commands and a small JSON API
 - Tests, Docker setup, README, CI
 
@@ -18,7 +18,7 @@ UI, user accounts, payments, direct Airbnb/Booking.com APIs, writing back to cal
 Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for iCal.
 
 ## Data
-- properties: name, timezone
+- properties: name, timezone, email (optional)
 - feeds: property_id, url (encrypted), url_hash (SHA-256 of the trimmed URL), last_synced_at, last_error, etag; unique (property_id, url_hash)
 - bookings: feed_id, uid, starts_on, ends_on (exclusive), cancelled_at; unique (feed_id, uid)
 - conflicts: booking_a_id, booking_b_id, notified_at, resolved_at
@@ -37,6 +37,15 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 - Each pair has one row, lower booking ID first. It is resolved when it no longer holds, and re-opened (to be emailed again) if it returns.
 - A property has at most 1,000 open conflicts; further ones are recorded once some resolve.
 - A property with more than 10,000 upcoming bookings (not cancelled, ending after today) is not searched: no conflict is added or re-opened, and a warning is logged. Open conflicts that no longer hold are still resolved.
+
+## Email rules
+- A new conflict waits 30 minutes (`CONFLICT_NOTIFY_AFTER_MINUTES`) before it is emailed, so that a false alarm can disappear. Keep the wait longer than the sync interval, so that both calendars are read again first.
+- One email per property holds all its waiting conflicts that still hold when it is sent. It lists the 50 earliest and summarises the rest per pair of calendars.
+- Delivery is at-least-once: a crash just after sending may repeat an email, but none is silently lost that way.
+- A property without an address gets no email, and its conflicts stay unsent. A changed address is told about all open conflicts.
+- A re-opened conflict is emailed again.
+- Known gap: a feed that changes its event IDs on every download recreates its conflicts each sync, so they never wait long enough and are never emailed.
+- Do not configure a real mail provider or release until conflict emails are limited to one per hour.
 
 ## Import rules
 
@@ -76,6 +85,6 @@ A download also writes nothing, to bookings or feed status, when the feed's link
 | 0 Setup | Laravel app, Docker (MySQL, Redis), CI | A test passes in CI | Current Laravel structure | 2-3 |
 | 1 Import | Models, iCal parsing, `feed:add`, `feed:sync` (no queue yet) | Fixture feed imports twice with no duplicates | Eloquent, migrations, testing | 4-6 |
 | 2 Queues | SyncFeed job, scheduler, retries with backoff, timeouts, unique jobs, failed jobs | A broken feed retries, is recorded, and others still sync | Core queue skills | 5-7 |
-| 3 Conflicts | Detection, events, queued email | One email per new conflict, even if a job runs twice | Events, idempotency, transactions | 4-6 |
+| 3 Conflicts | Detection, queued email, scheduled notify command | New conflicts are emailed grouped per property, once each even if a job runs twice; a crash just after sending may repeat an email | Idempotency, transactions | 4-6 |
 | 4 Production | Horizon, batches, rate limit per host, logs, SSRF protection | 500 fake feeds sync and you can explain the numbers | Scaling and observability | 4-6 |
 | 5 Publish | JSON API, README, licence, release | A stranger can run it from the README | Documentation | 3-4 |
