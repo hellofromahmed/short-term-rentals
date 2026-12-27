@@ -14,6 +14,7 @@ use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Mail\Events\MessageSending;
+use Illuminate\Mail\Transport\ArrayTransport;
 use Illuminate\Queue\Attributes\UniqueFor;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -436,6 +437,37 @@ class ConflictEmailTest extends TestCase
         ];
     }
 
+    public function test_an_empty_mail_url_leaves_the_other_mail_settings_in_use(): void
+    {
+        $smtp = $this->sendWithMailSettings([
+            'MAIL_URL' => '',
+            'MAIL_HOST' => 'mail.example.test',
+            'MAIL_PORT' => '1025',
+        ]);
+
+        $this->assertSame('mail.example.test', $smtp['host']);
+        $this->assertSame('1025', $smtp['port']);
+    }
+
+    public function test_a_mail_url_is_used(): void
+    {
+        $smtp = $this->sendWithMailSettings([
+            'MAIL_URL' => 'smtp://user:secret@mail.example.test:2525',
+            'MAIL_HOST' => 'unused.example.test',
+            'MAIL_PORT' => '1025',
+        ]);
+
+        $this->assertSame('mail.example.test', $smtp['host']);
+        $this->assertSame(2525, $smtp['port']);
+    }
+
+    public function test_the_mailer_is_smtp_when_none_is_named(): void
+    {
+        $mail = $this->mailConfigWith(['MAIL_MAILER' => null]);
+
+        $this->assertSame('smtp', $mail['default']);
+    }
+
     public function test_the_job_and_the_mail_server_are_limited_below_the_worker(): void
     {
         config(['queue.default' => 'database']);
@@ -483,6 +515,76 @@ class ConflictEmailTest extends TestCase
             }
         });
         config(['mail.default' => 'broken', 'mail.mailers.broken' => ['transport' => 'broken']]);
+    }
+
+    /**
+     * Sends a conflict email through the `smtp` mailer of `config/mail.php`, as read with these
+     * environment variables. No connection is made.
+     *
+     * @param  array<string, string>  $environment
+     * @return array<string, mixed> what the SMTP transport was built from
+     */
+    private function sendWithMailSettings(array $environment): array
+    {
+        config([
+            'mail.default' => 'smtp',
+            'mail.mailers.smtp' => $this->mailConfigWith($environment)['mailers']['smtp'],
+        ]);
+        $built = [];
+        Mail::extend('smtp', function (array $config) use (&$built): ArrayTransport {
+            $built = $config;
+
+            return Mail::mailer('array')->getSymfonyTransport();
+        });
+        $conflict = $this->conflict();
+        $this->travel(31)->minutes();
+
+        $this->notify();
+
+        $this->assertNotNull($conflict->fresh()->notified_at);
+
+        return $built;
+    }
+
+    /**
+     * @param  array<string, ?string>  $environment  null removes the variable
+     * @return array<string, mixed>
+     */
+    private function mailConfigWith(array $environment): array
+    {
+        $before = [];
+
+        foreach (array_keys($environment) as $name) {
+            $before[$name] = [$_ENV[$name] ?? null, $_SERVER[$name] ?? null, getenv($name)];
+        }
+
+        try {
+            foreach ($environment as $name => $value) {
+                $this->setEnvironmentVariable($name, $value, $value, $value ?? false);
+            }
+
+            return require config_path('mail.php');
+        } finally {
+            foreach ($before as $name => $values) {
+                $this->setEnvironmentVariable($name, ...$values);
+            }
+        }
+    }
+
+    private function setEnvironmentVariable(string $name, ?string $env, ?string $server, string|false $process): void
+    {
+        $_ENV[$name] = $env;
+        $_SERVER[$name] = $server;
+
+        if ($env === null) {
+            unset($_ENV[$name]);
+        }
+
+        if ($server === null) {
+            unset($_SERVER[$name]);
+        }
+
+        putenv($process === false ? $name : "{$name}={$process}");
     }
 
     private function notify(): void
