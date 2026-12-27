@@ -7,6 +7,7 @@ use App\Models\Booking;
 use App\Models\Conflict;
 use App\Models\Property;
 use Carbon\CarbonImmutable;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Mail\Transport\LogTransport;
 use Illuminate\Support\Collection;
@@ -15,6 +16,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use stdClass;
 use Symfony\Component\Mailer\Transport\RoundRobinTransport;
+use Throwable;
 
 /**
  * Emails a host about the conflicts they have not been told about. The database is the to-do list:
@@ -23,13 +25,25 @@ use Symfony\Component\Mailer\Transport\RoundRobinTransport;
  * It is sent first and marked afterwards. A crash in between sends the same email again, which is
  * better than a double booking the host never hears of.
  *
+ * A property is sent at most one email an hour. The hour is taken before sending, so two runs cannot
+ * both send, and given back if the send throws. A worker killed during a send keeps it, because the
+ * email may have gone out. The same email says when new double bookings are not being checked.
+ *
  * A conflict is waiting once `updated_at` is old enough. For an unsent row that is when it was
  * opened or re-opened: the detector's `upsert` sets `updated_at` and leaves open pairs untouched.
  */
 class ConflictNotifier
 {
+    private const MINUTES_BETWEEN_EMAILS = 60;
+
+    public function __construct(private ConflictDetector $detector)
+    {
+        //
+    }
+
     /**
-     * The IDs of the properties with an address and at least one waiting conflict.
+     * The IDs of the properties with an address, a free hour and either a waiting conflict or a
+     * pause in checking that the host has not been told about.
      *
      * @return Collection<int, int>
      */
@@ -39,13 +53,19 @@ class ConflictNotifier
 
         return Property::query()
             ->whereNotNull('email')
-            ->whereHas('bookings', fn (Builder $bookings) => $bookings->whereIn('bookings.id', $waiting))
+            ->where(fn (Builder $properties) => $this->whereHourIsFree($properties))
+            ->where(fn (Builder $properties) => $properties
+                ->whereHas('bookings', fn (Builder $bookings) => $bookings->whereIn('bookings.id', $waiting))
+                ->orWhere(fn (Builder $paused) => $paused
+                    ->whereNotNull('checks_paused_at')
+                    ->whereNull('checks_paused_notified_at')))
             ->orderBy('id')
             ->pluck('id');
     }
 
     /**
-     * Sends one email with every waiting conflict of the property that still holds, if any.
+     * Sends one email with every waiting conflict of the property that still holds, and the notice
+     * that checking is paused, if there is either and the hour is free.
      */
     public function notify(int $propertyId): void
     {
@@ -58,7 +78,14 @@ class ConflictNotifier
         $cutoff = $this->cutoff();
         $conflicts = $this->stillHolding($property, $cutoff);
 
-        if ($conflicts->isEmpty()) {
+        // Asked again, because detection only updates the pause after a successful sync.
+        $pausedAt = $property->checks_paused_notified_at === null
+            && $property->checks_paused_at !== null
+            && $this->detector->isOverBookingLimit($property)
+                ? $property->checks_paused_at
+                : null;
+
+        if ($conflicts->isEmpty() && $pausedAt === null) {
             return;
         }
 
@@ -73,9 +100,95 @@ class ConflictNotifier
             return;
         }
 
-        Mail::to($property->email)->send(ConflictsFound::about($property->name, $conflicts));
+        $email = ConflictsFound::about(
+            $property->name,
+            $conflicts,
+            checksPaused: $pausedAt !== null,
+            mayBeMore: $this->openConflictCount($property) >= ConflictDetector::MAX_OPEN_CONFLICTS,
+        );
+        $takenAt = $this->takeHour($property->id, $property->email);
 
-        $this->markNotified($property->id, $property->email, $conflicts->pluck('id')->all(), $cutoff);
+        if ($takenAt === null) {
+            return;
+        }
+
+        try {
+            Mail::to($property->email)->send($email);
+        } catch (Throwable $exception) {
+            $this->releaseHour($property->id, $takenAt);
+
+            throw $exception;
+        }
+
+        $this->markNotified($property->id, $property->email, $conflicts->pluck('id')->all(), $cutoff, $pausedAt);
+    }
+
+    /**
+     * Holds the property's emails for an hour from now, after a job for it was given up.
+     */
+    public function holdHour(int $propertyId): void
+    {
+        Property::query()->whereKey($propertyId)->toBase()->update(['conflicts_emailed_at' => now()]);
+    }
+
+    /**
+     * @param  Builder<Property>  $properties
+     */
+    private function whereHourIsFree(Builder $properties): void
+    {
+        $properties
+            ->whereNull('conflicts_emailed_at')
+            ->orWhere('conflicts_emailed_at', '<=', now()->subMinutes(self::MINUTES_BETWEEN_EMAILS));
+    }
+
+    /**
+     * One statement, so of two runs only one gets the hour, and no lock is held while sending.
+     *
+     * @return CarbonImmutable|null when it was taken, or null if it is not free
+     */
+    private function takeHour(int $propertyId, #[\SensitiveParameter] string $email): ?CarbonImmutable
+    {
+        $now = CarbonImmutable::now();
+
+        $taken = Property::query()
+            ->whereKey($propertyId)
+            ->where('email', $email)
+            ->where(fn (Builder $properties) => $this->whereHourIsFree($properties))
+            ->toBase()
+            ->update(['conflicts_emailed_at' => $now]);
+
+        return $taken === 1 ? $now : null;
+    }
+
+    /**
+     * Never throws, so that the send's own failure is the one reported. An hour that cannot be given
+     * back only delays the next email.
+     */
+    private function releaseHour(int $propertyId, CarbonImmutable $takenAt): void
+    {
+        try {
+            Property::query()
+                ->whereKey($propertyId)
+                ->where('conflicts_emailed_at', $takenAt)
+                ->toBase()
+                ->update(['conflicts_emailed_at' => null]);
+        } catch (Throwable $exception) {
+            // Never the message or the object, and not `report()`: either can hold the address.
+            Log::error('Releasing the conflict email hour failed.', [
+                'property_id' => $propertyId,
+                'exception' => $exception::class,
+                'file' => $exception->getFile(),
+                'line' => $exception->getLine(),
+            ]);
+        }
+    }
+
+    private function openConflictCount(Property $property): int
+    {
+        return Conflict::query()
+            ->whereNull('resolved_at')
+            ->whereIn('booking_a_id', $property->bookings()->select('bookings.id'))
+            ->count();
     }
 
     /**
@@ -145,7 +258,8 @@ class ConflictNotifier
 
     /**
      * Marks nothing if the address changed while the email was on its way, so the new one is still
-     * told. A pair re-opened in that time has a newer `updated_at` and stays unsent too.
+     * told. A pair re-opened in that time has a newer `updated_at` and stays unsent too, and so does
+     * a pause that began in that time.
      *
      * @param  list<int>  $ids
      */
@@ -154,8 +268,9 @@ class ConflictNotifier
         #[\SensitiveParameter] string $email,
         array $ids,
         CarbonImmutable $cutoff,
+        ?CarbonInterface $pausedAt,
     ): void {
-        DB::transaction(function () use ($propertyId, $email, $ids, $cutoff): void {
+        DB::transaction(function () use ($propertyId, $email, $ids, $cutoff, $pausedAt): void {
             // Locked first, as in conflict detection and `property:email`.
             $property = Property::query()->lockForUpdate()->find($propertyId);
 
@@ -167,6 +282,14 @@ class ConflictNotifier
                 ->whereKey($ids)
                 ->where('updated_at', '<=', $cutoff)
                 ->update(['notified_at' => now()]);
+
+            if ($pausedAt !== null) {
+                Property::query()
+                    ->whereKey($propertyId)
+                    ->where('checks_paused_at', $pausedAt)
+                    ->toBase()
+                    ->update(['checks_paused_notified_at' => now()]);
+            }
         }, attempts: 3);
     }
 }

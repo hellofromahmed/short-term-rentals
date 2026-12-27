@@ -12,7 +12,8 @@ use stdClass;
 
 /**
  * Tells a host about the double bookings of one property: the earliest ones in full, the rest
- * counted per pair of calendars, so that a flood from one calendar cannot hide another pair.
+ * counted per pair of calendars, so that a flood from one calendar cannot hide another pair. It also
+ * says, with or without conflicts, when new double bookings are not being checked.
  *
  * It holds only the property name, feed IDs and dates. It is deliberately not `ShouldQueue`: the
  * conflicts are marked as sent after `send()` returns.
@@ -29,15 +30,22 @@ class ConflictsFound extends Mailable
         public string $propertyName,
         public array $listed,
         public array $summaries,
+        public bool $checksPaused = false,
+        public bool $mayBeMore = false,
     ) {
         //
     }
 
     /**
      * @param  Collection<int, array{id: int, a: stdClass, b: stdClass}>  $conflicts  plain booking rows
+     * @param  bool  $mayBeMore  only said when conflicts are listed
      */
-    public static function about(string $propertyName, Collection $conflicts): self
-    {
+    public static function about(
+        string $propertyName,
+        Collection $conflicts,
+        bool $checksPaused = false,
+        bool $mayBeMore = false,
+    ): self {
         $sorted = $conflicts
             ->map(function (array $conflict): array {
                 // The lower calendar first; booking A is only the booking with the lower ID.
@@ -68,12 +76,20 @@ class ConflictsFound extends Mailable
             ->values()
             ->all();
 
-        return new self(Str::squish($propertyName), $sorted->take(self::LISTED)->pluck('stays')->all(), $summaries);
+        return new self(
+            Str::squish($propertyName),
+            $sorted->take(self::LISTED)->pluck('stays')->all(),
+            $summaries,
+            $checksPaused,
+            $mayBeMore && $conflicts->isNotEmpty(),
+        );
     }
 
     public function envelope(): Envelope
     {
-        return new Envelope(subject: "Double booking: {$this->propertyName}");
+        $about = $this->listed === [] ? 'Double bookings not checked' : 'Double booking';
+
+        return new Envelope(subject: "{$about}: {$this->propertyName}");
     }
 
     public function content(): Content
