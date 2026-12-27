@@ -136,6 +136,13 @@ None of these prints a URL. In `feed:list`, the last sync is in UTC, and a booki
 
 A sync that is already downloading when you change or remove a feed imports nothing.
 
+#### A feed over the booking limit
+
+A feed can hold up to 4,000 upcoming bookings (not cancelled, ending after today). A sync that would leave more imports nothing and says so in the feed's last error, so the calendar's cancellations and date changes are not applied either. It recovers by itself once a calendar brings the feed to 4,000 or fewer. It can stay stuck if old bookings are never cancelled because the calendar holds an event without a usable ID:
+
+1. Use `feed:update` to give it a link to a calendar without such events. The next sync cancels the future bookings that the calendar does not list.
+2. Only if the calendar always has one, use `feed:remove`, then `feed:add`. Removing deletes the feed's bookings and conflicts.
+
 ### Scheduled syncing
 
 While the stack is running, the `scheduler` service asks the queue worker to sync every feed every 15 minutes. It downloads nothing itself; the jobs are those of [queued syncing](#queued-syncing). A feed that keeps failing is tried again each time; it is not paused.
@@ -169,6 +176,8 @@ Limits:
 - Downloads use no proxy, so a machine that reaches the internet only through one cannot sync.
 - A download, redirects included, is given 20 seconds.
 - A feed larger than 1 MiB is refused.
+- A feed can hold up to 4,000 upcoming bookings (see [above](#a-feed-over-the-booking-limit)).
+- A property with more than 10,000 upcoming bookings is not searched for new overlaps. A warning is logged, and conflicts that no longer hold are still resolved.
 
 ## Checks
 
