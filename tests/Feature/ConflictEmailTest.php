@@ -375,8 +375,8 @@ class ConflictEmailTest extends TestCase
     /**
      * @param  array<string, mixed>  $settings
      */
-    #[DataProvider('mailersThatWriteToTheLog')]
-    public function test_refuses_a_mailer_that_writes_to_the_log(string $mailer, array $settings = []): void
+    #[DataProvider('mailersThatCanLogAddresses')]
+    public function test_refuses_a_mailer_that_can_log_addresses(string $mailer, array $settings = []): void
     {
         $conflict = $this->conflict();
         $this->travel(31)->minutes();
@@ -397,7 +397,8 @@ class ConflictEmailTest extends TestCase
         $this->assertCount(1, $logged);
         $this->assertSame('warning', $logged[0]->level);
         $this->assertSame(
-            'Conflict emails are not sent with a mailer that writes to the log. Set MAIL_MAILER.',
+            'Conflict emails are not sent with a log, failover or roundrobin mailer, '
+            .'which can write addresses to the log. Set MAIL_MAILER.',
             $logged[0]->message,
         );
         $this->assertSame(['property_id' => $this->property->id], $logged[0]->context);
@@ -414,7 +415,7 @@ class ConflictEmailTest extends TestCase
     /**
      * @return array<string, array{0: string, 1?: array<string, mixed>}>
      */
-    public static function mailersThatWriteToTheLog(): array
+    public static function mailersThatCanLogAddresses(): array
     {
         return [
             'log' => ['log'],
@@ -435,6 +436,21 @@ class ConflictEmailTest extends TestCase
                 'mail.mailers.roundrobin.mailers' => ['array', 'smtp'],
                 'mail.mailers.smtp.url' => 'log://default',
             ]],
+            'failover without log' => ['failover', ['mail.mailers.failover.mailers' => ['array']]],
+            'roundrobin without log' => ['roundrobin', ['mail.mailers.roundrobin.mailers' => ['array']]],
+            'chain two levels down without log' => ['nested', ['mail.mailers.failover.mailers' => ['array']]],
+            'chain transport in another letter case' => ['failover', [
+                'mail.mailers.failover.transport' => 'Failover',
+                'mail.mailers.failover.mailers' => ['array'],
+            ]],
+            'smtp turned into a failover by the URL' => [
+                'smtp',
+                ['mail.mailers.smtp.url' => 'smtp://mail.example.test?driver=failover&mailers[]=array'],
+            ],
+            'smtp turned into a roundrobin by the URL' => [
+                'smtp',
+                ['mail.mailers.smtp.url' => 'smtp://mail.example.test?driver=roundrobin&mailers[]=array'],
+            ],
         ];
     }
 

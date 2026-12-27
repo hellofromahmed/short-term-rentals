@@ -8,11 +8,13 @@ use App\Models\Conflict;
 use App\Models\Property;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Mail\Transport\LogTransport;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use stdClass;
+use Symfony\Component\Mailer\Transport\RoundRobinTransport;
 
 /**
  * Emails a host about the conflicts they have not been told about. The database is the to-do list:
@@ -60,11 +62,13 @@ class ConflictNotifier
             return;
         }
 
-        if ($this->writesToLog()) {
+        if ($this->mailerCanLogAddresses()) {
             // The conflicts stay unsent, so they go out once the mailer is changed.
-            Log::warning('Conflict emails are not sent with a mailer that writes to the log. Set MAIL_MAILER.', [
-                'property_id' => $property->id,
-            ]);
+            Log::warning(
+                'Conflict emails are not sent with a log, failover or roundrobin mailer, '
+                .'which can write addresses to the log. Set MAIL_MAILER.',
+                ['property_id' => $property->id],
+            );
 
             return;
         }
@@ -75,15 +79,16 @@ class ConflictNotifier
     }
 
     /**
-     * The `log` transport would put the address and the message into the log files. The transport
-     * Laravel built is asked, because `MAIL_URL` can replace the configured one. `failover` and
-     * `roundrobin` print their members, as in `failover(log array)`.
+     * The `log` transport puts the address and the message into the log files. `failover` and
+     * `roundrobin` log the server's error for every member that fails, which can quote the address
+     * or the SMTP username. The transport Laravel built is asked, because `MAIL_URL` can replace
+     * the configured one. `failover` is a kind of `roundrobin`.
      */
-    private function writesToLog(): bool
+    private function mailerCanLogAddresses(): bool
     {
-        $transport = (string) Mail::mailer()->getSymfonyTransport();
+        $transport = Mail::mailer()->getSymfonyTransport();
 
-        return preg_match('/(?<![^ (])log(?![^ )])/', $transport) === 1;
+        return $transport instanceof LogTransport || $transport instanceof RoundRobinTransport;
     }
 
     private function cutoff(): CarbonImmutable
