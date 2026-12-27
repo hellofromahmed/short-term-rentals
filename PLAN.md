@@ -36,6 +36,7 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 - Overlaps within one feed are ignored.
 - Each pair has one row, lower booking ID first. It is resolved when it no longer holds, and re-opened (to be emailed again) if it returns.
 - A property has at most 1,000 open conflicts; further ones are recorded once some resolve.
+- A property with more than 10,000 upcoming bookings (not cancelled, ending after today) is not searched: no conflict is added or re-opened, and a warning is logged. Open conflicts that no longer hold are still resolved.
 
 ## Import rules
 

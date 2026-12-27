@@ -449,6 +449,115 @@ class ConflictDetectionTest extends TestCase
         $this->assertSame(1000, Conflict::query()->whereNull('resolved_at')->count());
     }
 
+    public function test_above_the_booking_limit_only_resolves_conflicts_that_no_longer_hold(): void
+    {
+        $this->fill(9993);
+        // Dated after the filler, so these sort after the first 10,001 rows.
+        $valid = $this->conflict(
+            $this->booking($this->first, '2029-02-01', '2029-02-05'),
+            $this->booking($this->second, '2029-02-03', '2029-02-08'),
+        );
+        $stale = $this->conflict(
+            $this->booking($this->first, '2029-03-01', '2029-03-05'),
+            $this->booking($this->second, '2029-03-05', '2029-03-08'),
+        );
+        $resolved = $this->conflict(
+            $this->booking($this->first, '2029-04-01', '2029-04-05'),
+            $this->booking($this->second, '2029-04-03', '2029-04-08'),
+        );
+        $resolved->update(['resolved_at' => now()->subDay()]);
+        // A new overlap.
+        $this->booking($this->first, '2029-05-01', '2029-05-05');
+        $this->booking($this->second, '2029-05-03', '2029-05-08');
+        $loads = [];
+        DB::listen(function ($query) use (&$loads): void {
+            if (str_contains($query->sql, 'starts_on')) {
+                $loads[] = $query->sql;
+            }
+        });
+
+        $this->detect();
+
+        $this->assertDatabaseCount('conflicts', 3);
+        $this->assertNull($valid->fresh()->resolved_at);
+        $this->assertNotNull($stale->fresh()->resolved_at);
+        $this->assertSame('2027-01-09 12:00:00', $resolved->fresh()->resolved_at->toDateTimeString());
+        // The bookings are loaded once, and only by ID.
+        $this->assertCount(1, $loads);
+        $this->assertMatchesRegularExpression('/.id. in \(/', $loads[0]);
+        $this->assertCount(1, $this->logged);
+        $this->assertSame('warning', $this->logged[0]->level);
+        $this->assertSame(
+            'A property has too many upcoming bookings to search for conflicts.',
+            $this->logged[0]->message,
+        );
+        $this->assertSame(['property_id' => $this->property->id], $this->logged[0]->context);
+    }
+
+    public function test_searches_a_property_with_exactly_the_booking_limit(): void
+    {
+        $this->fill(9998);
+        $this->booking($this->first, '2029-02-01', '2029-02-05');
+        $this->booking($this->second, '2029-02-03', '2029-02-08');
+        // Cancelled and past stays do not count.
+        $this->booking($this->first, '2029-03-01', '2029-03-05')->update(['cancelled_at' => now()]);
+        $this->booking($this->first, '2027-01-01', '2027-01-05');
+
+        $this->detect();
+
+        $this->assertDatabaseCount('conflicts', 1);
+        $this->assertSame([], $this->logged);
+    }
+
+    public function test_finds_other_overlaps_next_to_stays_with_identical_dates(): void
+    {
+        $third = Feed::factory()->for($this->property)->create();
+        $a = $this->booking($this->first, '2027-02-01', '2027-02-05');
+        $b = $this->booking($this->second, '2027-02-01', '2027-02-05');
+        $c = $this->booking($third, '2027-02-01', '2027-02-06');
+        $d = $this->booking($this->first, '2027-02-03', '2027-02-08');
+
+        $this->detect();
+
+        $pairs = Conflict::query()->get()
+            ->map(fn (Conflict $conflict): string => "{$conflict->booking_a_id}:{$conflict->booking_b_id}")
+            ->sort()
+            ->values()
+            ->all();
+        $this->assertSame(
+            ["{$a->id}:{$c->id}", "{$b->id}:{$c->id}", "{$b->id}:{$d->id}", "{$c->id}:{$d->id}"],
+            $pairs,
+        );
+    }
+
+    public function test_at_the_cap_a_resolved_pair_that_overlaps_again_stays_resolved(): void
+    {
+        $this->overlaps(1000);
+        $this->detect();
+        $resolved = $this->conflict(
+            $this->booking($this->first, '2029-02-01', '2029-02-05'),
+            $this->booking($this->second, '2029-02-03', '2029-02-08'),
+        );
+        $resolved->update(['resolved_at' => now()]);
+
+        $this->detect();
+
+        $this->assertNotNull($resolved->fresh()->resolved_at);
+        $this->assertSame(1000, Conflict::query()->whereNull('resolved_at')->count());
+    }
+
+    public function test_records_the_cap_and_warns_for_one_pair_over_it(): void
+    {
+        $this->overlaps(1001);
+
+        $this->detect();
+
+        $this->assertDatabaseCount('conflicts', 1000);
+        $this->assertCount(1, $this->logged);
+        $this->assertSame('A property has too many conflicts to record them all.', $this->logged[0]->message);
+        $this->assertSame(['property_id' => $this->property->id], $this->logged[0]->context);
+    }
+
     public function test_finds_the_known_overlaps_between_two_large_feeds(): void
     {
         $start = CarbonImmutable::parse('2027-02-01');
@@ -509,6 +618,24 @@ class ConflictDetectionTest extends TestCase
     private function booking(Feed $feed, string $startsOn, string $endsOn): Booking
     {
         return Booking::factory()->for($feed)->create(['starts_on' => $startsOn, 'ends_on' => $endsOn]);
+    }
+
+    private function conflict(Booking $a, Booking $b): Conflict
+    {
+        return Conflict::factory()->create(['booking_a_id' => $a->id, 'booking_b_id' => $b->id]);
+    }
+
+    /**
+     * That many stays with the same dates in one feed, so none of them conflict.
+     */
+    private function fill(int $count): void
+    {
+        $day = CarbonImmutable::parse('2028-02-01');
+
+        $this->insertBookings(
+            Feed::factory()->for($this->property)->create(),
+            array_fill(0, $count, [$day, $day->addDay()]),
+        );
     }
 
     /**
