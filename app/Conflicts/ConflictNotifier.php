@@ -1,0 +1,167 @@
+<?php
+
+namespace App\Conflicts;
+
+use App\Mail\ConflictsFound;
+use App\Models\Booking;
+use App\Models\Conflict;
+use App\Models\Property;
+use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
+use stdClass;
+
+/**
+ * Emails a host about the conflicts they have not been told about. The database is the to-do list:
+ * an open conflict without `notified_at` is still to be sent.
+ *
+ * It is sent first and marked afterwards. A crash in between sends the same email again, which is
+ * better than a double booking the host never hears of.
+ *
+ * A conflict is waiting once `updated_at` is old enough. For an unsent row that is when it was
+ * opened or re-opened: the detector's `upsert` sets `updated_at` and leaves open pairs untouched.
+ */
+class ConflictNotifier
+{
+    /**
+     * The IDs of the properties with an address and at least one waiting conflict.
+     *
+     * @return Collection<int, int>
+     */
+    public function propertiesToNotify(): Collection
+    {
+        $waiting = $this->waiting($this->cutoff())->select('booking_a_id');
+
+        return Property::query()
+            ->whereNotNull('email')
+            ->whereHas('bookings', fn (Builder $bookings) => $bookings->whereIn('bookings.id', $waiting))
+            ->orderBy('id')
+            ->pluck('id');
+    }
+
+    /**
+     * Sends one email with every waiting conflict of the property that still holds, if any.
+     */
+    public function notify(int $propertyId): void
+    {
+        $property = Property::query()->find($propertyId);
+
+        if ($property === null || $property->email === null) {
+            return;
+        }
+
+        $cutoff = $this->cutoff();
+        $conflicts = $this->stillHolding($property, $cutoff);
+
+        if ($conflicts->isEmpty()) {
+            return;
+        }
+
+        if ($this->writesToLog((string) config('mail.default'))) {
+            // The conflicts stay unsent, so they go out once the mailer is changed.
+            Log::warning('Conflict emails are not sent with a mailer that writes to the log. Set MAIL_MAILER.', [
+                'property_id' => $property->id,
+            ]);
+
+            return;
+        }
+
+        Mail::to($property->email)->send(ConflictsFound::about($property->name, $conflicts));
+
+        $this->markNotified($property->id, $property->email, $conflicts->pluck('id')->all(), $cutoff);
+    }
+
+    /**
+     * The `log` mailer would put the address and the message into the log files. `failover` and
+     * `roundrobin` name other mailers, which are checked too.
+     */
+    private function writesToLog(string $mailer): bool
+    {
+        $config = config("mail.mailers.{$mailer}", []);
+
+        return ($config['transport'] ?? null) === 'log'
+            || collect($config['mailers'] ?? [])->contains(fn (string $name): bool => $this->writesToLog($name));
+    }
+
+    private function cutoff(): CarbonImmutable
+    {
+        return CarbonImmutable::now()->subMinutes(NotifyDelay::minutes(config('conflicts.notify_after_minutes')));
+    }
+
+    /**
+     * @return Builder<Conflict>
+     */
+    private function waiting(CarbonImmutable $cutoff): Builder
+    {
+        return Conflict::query()
+            ->whereNull('resolved_at')
+            ->whereNull('notified_at')
+            ->where('updated_at', '<=', $cutoff);
+    }
+
+    /**
+     * Detection only runs after a successful sync, so an open row can be out of date. A pair that no
+     * longer holds is left out and left unsent; resolving it is the detector's job.
+     *
+     * Only the booking columns needed are read, so no feed text reaches the email.
+     *
+     * @return Collection<int, array{id: int, a: stdClass, b: stdClass}>
+     */
+    private function stillHolding(Property $property, CarbonImmutable $cutoff): Collection
+    {
+        $rows = $this->waiting($cutoff)
+            ->whereIn('booking_a_id', $property->bookings()->select('bookings.id'))
+            ->toBase()
+            ->get(['id', 'booking_a_id', 'booking_b_id']);
+
+        $today = CarbonImmutable::now($property->timezone)->toDateString();
+
+        $bookings = Booking::query()
+            ->whereKey($rows->pluck('booking_a_id')->merge($rows->pluck('booking_b_id'))->unique()->all())
+            ->whereNull('cancelled_at')
+            ->where('ends_on', '>', $today)
+            ->toBase()
+            ->get(['id', 'feed_id', 'starts_on', 'ends_on'])
+            ->keyBy('id');
+
+        return $rows
+            ->map(fn (stdClass $row): array => [
+                'id' => $row->id,
+                'a' => $bookings->get($row->booking_a_id),
+                'b' => $bookings->get($row->booking_b_id),
+            ])
+            ->filter(fn (array $pair): bool => $pair['a'] !== null && $pair['b'] !== null
+                && ConflictDetector::conflicts($pair['a'], $pair['b']))
+            ->values();
+    }
+
+    /**
+     * Marks nothing if the address changed while the email was on its way, so the new one is still
+     * told. A pair re-opened in that time has a newer `updated_at` and stays unsent too.
+     *
+     * @param  list<int>  $ids
+     */
+    private function markNotified(
+        int $propertyId,
+        #[\SensitiveParameter] string $email,
+        array $ids,
+        CarbonImmutable $cutoff,
+    ): void {
+        DB::transaction(function () use ($propertyId, $email, $ids, $cutoff): void {
+            // Locked first, as in conflict detection and `property:email`.
+            $property = Property::query()->lockForUpdate()->find($propertyId);
+
+            if ($property?->email !== $email) {
+                return;
+            }
+
+            Conflict::query()
+                ->whereKey($ids)
+                ->where('updated_at', '<=', $cutoff)
+                ->update(['notified_at' => now()]);
+        }, attempts: 3);
+    }
+}

@@ -23,5 +23,9 @@ if ($syncCron === null) {
     $sync->before(fn () => Log::warning('FEED_SYNC_INTERVAL is not valid, so feeds sync every 15 minutes.'));
 }
 
+// Emails hosts about conflicts that have waited long enough. A run that is missed or fails is made
+// good by the next one, because unsent conflicts stay unsent.
+Schedule::command('conflict:notify')->everyFiveMinutes()->withoutOverlapping(5);
+
 // Hourly, because a local machine is often asleep at any fixed time of day.
 Schedule::command('queue:prune-failed --hours=168')->hourly();

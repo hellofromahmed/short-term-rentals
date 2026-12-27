@@ -174,7 +174,7 @@ class ConflictDetector
             $a = $active->get($row->booking_a_id);
             $b = $active->get($row->booking_b_id);
 
-            if ($a !== null && $b !== null && $this->conflicts($a, $b)) {
+            if ($a !== null && $b !== null && self::conflicts($a, $b)) {
                 $open["{$row->booking_a_id}:{$row->booking_b_id}"] = true;
             } else {
                 $resolved[] = $row->id;
@@ -217,7 +217,7 @@ class ConflictDetector
             ) {
                 $other = $bookings[$next];
 
-                if ($this->conflicts($booking, $other)) {
+                if (self::conflicts($booking, $other)) {
                     yield [min($booking->id, $other->id), max($booking->id, $other->id)];
                 }
             }
@@ -227,8 +227,11 @@ class ConflictDetector
     /**
      * `ends_on` is the checkout day, so a stay may start on it. Sites that import each other's
      * calendars repeat a stay with the same dates, so those are not a conflict.
+     *
+     * Public so that the email asks the same question just before it is sent. Each row needs
+     * `feed_id`, `starts_on` and `ends_on`, and the caller checks cancelled and ended stays.
      */
-    private function conflicts(stdClass $a, stdClass $b): bool
+    public static function conflicts(stdClass $a, stdClass $b): bool
     {
         return $a->feed_id !== $b->feed_id
             && $a->starts_on < $b->ends_on

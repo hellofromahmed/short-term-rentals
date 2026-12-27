@@ -7,8 +7,8 @@ use Illuminate\Support\Facades\Validator;
 use Symfony\Component\Console\Exception\MissingInputException;
 
 /**
- * The input rules the feed commands share. No message repeats any input, because it can be a feed
- * URL, which is a secret.
+ * The input rules the commands share. No message repeats any input, because it can be a feed URL,
+ * which is a secret.
  */
 trait ReadsFeedInput
 {
