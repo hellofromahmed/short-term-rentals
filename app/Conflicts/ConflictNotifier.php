@@ -10,6 +10,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use stdClass;
 
@@ -59,9 +60,30 @@ class ConflictNotifier
             return;
         }
 
+        if ($this->writesToLog((string) config('mail.default'))) {
+            // The conflicts stay unsent, so they go out once the mailer is changed.
+            Log::warning('Conflict emails are not sent with a mailer that writes to the log. Set MAIL_MAILER.', [
+                'property_id' => $property->id,
+            ]);
+
+            return;
+        }
+
         Mail::to($property->email)->send(ConflictsFound::about($property->name, $conflicts));
 
         $this->markNotified($property->id, $property->email, $conflicts->pluck('id')->all(), $cutoff);
+    }
+
+    /**
+     * The `log` mailer would put the address and the message into the log files. `failover` and
+     * `roundrobin` name other mailers, which are checked too.
+     */
+    private function writesToLog(string $mailer): bool
+    {
+        $config = config("mail.mailers.{$mailer}", []);
+
+        return ($config['transport'] ?? null) === 'log'
+            || collect($config['mailers'] ?? [])->contains(fn (string $name): bool => $this->writesToLog($name));
     }
 
     private function cutoff(): CarbonImmutable

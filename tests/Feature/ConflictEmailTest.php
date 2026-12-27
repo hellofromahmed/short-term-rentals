@@ -192,6 +192,8 @@ class ConflictEmailTest extends TestCase
         $this->travel(31)->minutes();
 
         $this->notify();
+        // Marking bumps `updated_at`, so wait again: only `notified_at` may hold the row back.
+        $this->travel(31)->minutes();
         $this->notify();
         SendConflictEmail::dispatchSync($this->property->id);
 
@@ -249,8 +251,12 @@ class ConflictEmailTest extends TestCase
         $this->travel(31)->minutes();
 
         match ($change) {
-            'resolved' => $conflict->update(['resolved_at' => now()]),
+            // Without touching `updated_at`, or the waiting period alone would hold the row back.
+            'resolved' => DB::table('conflicts')->where('id', $conflict->id)->update(['resolved_at' => now()]),
             'ended' => $this->travelTo('2027-01-15 12:00:00'),
+            // Already the 15th in Auckland, still the 14th in UTC.
+            'ended in the property timezone' => $this->property->update(['timezone' => 'Pacific/Auckland'])
+                && $this->travelTo('2027-01-14 12:00:00'),
             'cancelled' => $conflict->bookingB->update(['cancelled_at' => now()]),
             'moved apart' => $conflict->bookingB->update(['starts_on' => '2027-01-15']),
             'made identical' => $conflict->bookingB->update(['starts_on' => '2027-01-11', 'ends_on' => '2027-01-15']),
@@ -271,6 +277,7 @@ class ConflictEmailTest extends TestCase
         return [
             'resolved' => ['resolved'],
             'ended' => ['ended'],
+            'ended in the property timezone' => ['ended in the property timezone'],
             'cancelled' => ['cancelled'],
             'moved apart' => ['moved apart'],
             'made identical' => ['made identical'],
@@ -355,12 +362,60 @@ class ConflictEmailTest extends TestCase
     {
         config(['queue.default' => 'database']);
         $this->conflict();
+        Conflict::factory()->create();
         $this->travel(31)->minutes();
 
         $this->notify();
         $this->notify();
 
-        $this->assertDatabaseCount('jobs', 1);
+        $this->assertDatabaseCount('jobs', 2);
+    }
+
+    #[DataProvider('mailersThatWriteToTheLog')]
+    public function test_refuses_a_mailer_that_writes_to_the_log(string $mailer): void
+    {
+        $conflict = $this->conflict();
+        $this->travel(31)->minutes();
+        config([
+            'mail.default' => $mailer,
+            'mail.mailers.nested' => ['transport' => 'roundrobin', 'mailers' => ['array', 'failover']],
+        ]);
+        $logged = [];
+        Event::listen(function (MessageLogged $event) use (&$logged): void {
+            $logged[] = $event;
+        });
+        Event::listen(MessageSending::class, fn () => $this->fail('Nothing may be sent.'));
+
+        $this->notify();
+
+        $this->assertNull($conflict->fresh()->notified_at);
+        $this->assertCount(1, $logged);
+        $this->assertSame('warning', $logged[0]->level);
+        $this->assertSame(
+            'Conflict emails are not sent with a mailer that writes to the log. Set MAIL_MAILER.',
+            $logged[0]->message,
+        );
+        $this->assertSame(['property_id' => $this->property->id], $logged[0]->context);
+
+        // Sent once the mailer is changed.
+        Event::forget(MessageSending::class);
+        config(['mail.default' => 'array']);
+        $this->notify();
+
+        $this->assertCount(1, $this->sent());
+        $this->assertNotNull($conflict->fresh()->notified_at);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function mailersThatWriteToTheLog(): array
+    {
+        return [
+            'log' => ['log'],
+            'failover ending in log' => ['failover'],
+            'log two levels down' => ['nested'],
+        ];
     }
 
     public function test_the_job_and_the_mail_server_are_limited_below_the_worker(): void

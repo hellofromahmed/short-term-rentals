@@ -33,14 +33,16 @@ All services come back by themselves after Docker or the computer restarts. `ven
 2. Run `vendor/bin/sail up -d` once. It adds the `scheduler` service and applies the restart policy.
 3. Run `vendor/bin/sail restart queue scheduler`.
 
-For conflict emails, do this in order, before you give any property an address:
+The old `storage/logs/laravel.log` is left in place; delete it when you no longer need it. Feeds are then fetched without any command from you.
 
-1. In your `.env`, set `MAIL_MAILER=smtp`, `MAIL_HOST=mailpit` and `MAIL_PORT=1025`. The old `log` mailer writes addresses and messages into the log files.
+### Turning on conflict emails in an existing checkout
+
+Do this in order, before you give any property an address:
+
+1. In your `.env`, set `MAIL_MAILER=smtp`, `MAIL_HOST=mailpit` and `MAIL_PORT=1025`. The old `log` mailer writes mail into the log files, so conflict emails are not sent with it.
 2. Run `vendor/bin/sail up -d` (it adds the `mailpit` service), `vendor/bin/sail artisan migrate` and `vendor/bin/sail restart queue scheduler`.
 3. Check that `vendor/bin/sail artisan config:show mail.default` says `smtp`.
 4. Only then set addresses with `property:email`.
-
-The old `storage/logs/laravel.log` is left in place; delete it when you no longer need it. Feeds are then fetched without any command from you.
 
 ### Front-end assets (optional)
 
@@ -144,6 +146,7 @@ Use only fake addresses locally. No command prints an address back, so if you mi
 - A conflict is emailed once, and again if it goes away and comes back. An email **may arrive more than once**, for example when the worker dies just after sending it.
 - A new address is told about all open conflicts. While a property has no address, they wait.
 - If the mail server is down, the conflicts stay unsent and are tried again.
+- With `MAIL_MAILER=log`, or a `failover` or `roundrobin` mailer that includes `log`, nothing is sent: the address and message would end up in the log files. The conflicts stay unsent and the worker logs a warning.
 
 There is no limit on emails per hour yet. **Do not configure a real mail provider, or release the app, until there is one** ([#33](https://github.com/hellofromahmed/short-term-rentals/issues/33)).
 
