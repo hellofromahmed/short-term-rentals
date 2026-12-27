@@ -33,9 +33,9 @@ All services come back by themselves after Docker or the computer restarts. `ven
 2. Run `vendor/bin/sail up -d` once. It adds the `scheduler` service and applies the restart policy.
 3. Run `vendor/bin/sail restart queue scheduler`.
 
-After updating the code, also run `vendor/bin/sail artisan migrate` and `vendor/bin/sail restart queue scheduler`. Until new columns exist, `conflict:notify` fails.
-
 The old `storage/logs/laravel.log` is left in place; delete it when you no longer need it. Feeds are then fetched without any command from you.
+
+After updating the code, also run `vendor/bin/sail artisan migrate` and `vendor/bin/sail restart queue scheduler`. Until new columns exist, `conflict:notify` fails.
 
 ### Turning on conflict emails in an existing checkout
 
@@ -162,7 +162,7 @@ After an email is sent without an error, the same address gets no other one for 
 
 A send cut off by the worker's time limit uses up the hour, because the email may have gone out.
 
-**Do not configure a real mail provider, or release the app, until the app requires TLS and certificate checks for a mail server that is not local ([#38](https://github.com/hellofromahmed/short-term-rentals/issues/38)).
+**Do not configure a real mail provider, or release the app, until the app requires TLS and certificate checks for a mail server that is not local** ([#38](https://github.com/hellofromahmed/short-term-rentals/issues/38)).
 
 #### Check a feed before you rely on it
 

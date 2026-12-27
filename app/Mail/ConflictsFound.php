@@ -38,7 +38,7 @@ class ConflictsFound extends Mailable
 
     /**
      * @param  Collection<int, array{id: int, a: stdClass, b: stdClass}>  $conflicts  plain booking rows
-     * @param  bool  $mayBeMore  only said when conflicts are listed
+     * @param  bool  $mayBeMore  the template says it only when conflicts are listed
      */
     public static function about(
         string $propertyName,
@@ -81,7 +81,7 @@ class ConflictsFound extends Mailable
             $sorted->take(self::LISTED)->pluck('stays')->all(),
             $summaries,
             $checksPaused,
-            $mayBeMore && $conflicts->isNotEmpty(),
+            $mayBeMore,
         );
     }
 

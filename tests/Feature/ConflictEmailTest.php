@@ -621,6 +621,40 @@ class ConflictEmailTest extends TestCase
         $this->assertNotNull($conflict->fresh()->notified_at);
     }
 
+    public function test_no_hour_is_taken_for_an_address_that_has_just_been_replaced(): void
+    {
+        $this->conflict();
+        $this->travel(31)->minutes();
+        // Replaced right after the property was read, before the hour is taken.
+        Property::retrieved(function (): void {
+            DB::table('properties')->where('id', $this->property->id)->update(['email' => 'new@example.com']);
+        });
+
+        app(ConflictNotifier::class)->notify($this->property->id);
+
+        $this->assertCount(0, $this->sent());
+        $this->assertNull($this->emailedAt());
+    }
+
+    public function test_a_failed_send_does_not_give_back_an_hour_taken_since(): void
+    {
+        $this->conflict();
+        $this->travel(31)->minutes();
+        Event::listen(MessageSending::class, function (): void {
+            $this->travel(1)->seconds();
+            $this->property->forceFill(['conflicts_emailed_at' => now()])->save();
+
+            throw new RuntimeException('The send failed.');
+        });
+
+        try {
+            app(ConflictNotifier::class)->notify($this->property->id);
+            $this->fail('The send should have thrown.');
+        } catch (RuntimeException) {
+            $this->assertSame(now()->toDateTimeString(), $this->emailedAt());
+        }
+    }
+
     public function test_an_hour_that_nothing_gave_back_stays_taken(): void
     {
         // What a worker killed during a send leaves behind.
@@ -716,9 +750,12 @@ class ConflictEmailTest extends TestCase
     public function test_says_there_may_be_more_at_the_cap_on_open_conflicts(int $open, bool $says): void
     {
         $this->openConflicts($open);
+        // Neither may be counted: a resolved conflict, and one of another property.
+        $this->conflict()->update(['resolved_at' => now()]);
+        $this->conflictElsewhere();
         $this->travel(31)->minutes();
 
-        $this->notify();
+        SendConflictEmail::dispatchSync($this->property->id);
 
         $body = $this->sent()[0]->getTextBody();
         $this->assertSame($says, str_contains($body, 'There may be more double bookings that are not listed.'));
