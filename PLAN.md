@@ -36,11 +36,12 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 - Overlaps within one feed are ignored.
 - Each pair has one row, lower booking ID first. It is resolved when it no longer holds, and re-opened (to be emailed again) if it returns.
 - A property has at most 1,000 open conflicts; further ones are recorded once some resolve.
+- A property with more than 10,000 upcoming bookings (not cancelled, ending after today) is not searched: no conflict is added or re-opened, and a warning is logged. Open conflicts that no longer hold are still resolved.
 
 ## Import rules
 
 ### A broken feed changes nothing
-The importer throws, and writes neither bookings nor feed status, when:
+The importer throws, and writes neither bookings nor feed status (the sync then records the reason in `last_error`), when:
 - the feed is empty, over 1 MiB, over 30,000 lines (a final newline does not add a line) or has an unfolded line over 64 KiB
 - it holds over 20,000 semicolons, which bounds the parameters the parser builds in memory
 - it names over 100 different timezones in event times, or a timezone definition has several IDs or one over 255 bytes
@@ -49,6 +50,7 @@ The importer throws, and writes neither bookings nor feed status, when:
 - it is not exactly one complete `VCALENDAR`, or cannot be parsed
 - it has over 2,000 events or 50 timezone definitions, or an event inside another component
 - the property timezone is not valid, or the database fails (reported apart, so it can be retried)
+- the import would leave the feed with more than 4,000 upcoming bookings (not cancelled, ending after today in the property timezone)
 
 A download also writes nothing, to bookings or feed status, when the feed's link was replaced or the feed removed while it ran.
 
