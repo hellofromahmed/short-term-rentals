@@ -5,12 +5,15 @@ namespace Tests\Feature;
 use App\Ical\FeedImporter;
 use App\Ical\FeedImportException;
 use App\Ical\ImportResult;
+use App\Jobs\DetectConflicts;
 use App\Models\Booking;
 use App\Models\Feed;
 use App\Models\Property;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Tests\BuildsCalendars;
@@ -20,6 +23,9 @@ class FeedImportTest extends TestCase
 {
     use BuildsCalendars;
     use RefreshDatabase;
+
+    private const OVER_LIMIT_MESSAGE = 'The feed would have more than 4,000 upcoming bookings, '
+        .'so nothing was imported.';
 
     protected function setUp(): void
     {
@@ -355,6 +361,150 @@ class FeedImportTest extends TestCase
         $this->assertStringNotContainsString('secret-marker', json_encode($result).$feed->last_error);
     }
 
+    public function test_an_import_leaving_over_4000_upcoming_bookings_changes_nothing(): void
+    {
+        $feed = $this->feed();
+        $feed->update(['last_synced_at' => '2027-01-09 12:00:00']);
+        $this->fill($feed, 3999);
+        $this->booking($feed, 'moved@example.test', '2027-03-01', '2027-03-03');
+        $this->booking($feed, 'cancelled@example.test', '2027-03-05', '2027-03-07');
+        $before = $this->rows();
+
+        try {
+            // One cancelled and two new: 4,001.
+            $this->import($feed, self::calendar(
+                self::stay('moved@example.test', '20270302', '20270304'),
+                self::stay('cancelled@example.test', '20270305', '20270307', 'STATUS:CANCELLED'),
+                self::stay('new-1@example.test', '20270401', '20270402'),
+                self::stay('new-2@example.test', '20270403', '20270404'),
+                self::vevent('DTSTART;VALUE=DATE:20270501'),
+            ));
+            $this->fail('The feed was accepted.');
+        } catch (FeedImportException $exception) {
+            $this->assertSame(self::OVER_LIMIT_MESSAGE, $exception->getMessage());
+            $this->assertFalse($exception->isRetryable());
+        }
+
+        $this->assertSame($before, $this->rows());
+        $this->assertSame('2027-01-09 12:00:00', $feed->fresh()->last_synced_at->toDateTimeString());
+    }
+
+    public function test_an_import_leaving_exactly_4000_upcoming_bookings_succeeds(): void
+    {
+        $feed = $this->feed();
+        $this->fill($feed, 3999);
+        $this->booking($feed, 'cancelled@example.test', '2027-03-05', '2027-03-07');
+
+        // At the limit already: one added, one cancelled.
+        $result = $this->import($feed, self::calendar(
+            self::stay('cancelled@example.test', '20270305', '20270307', 'STATUS:CANCELLED'),
+            self::stay('new@example.test', '20270401', '20270402'),
+            self::vevent('DTSTART;VALUE=DATE:20270501'),
+        ));
+
+        $this->assertSame([1, 1], [$result->created, $result->cancelled]);
+        $this->assertSame(4000, $this->upcoming($feed));
+        $this->assertNotNull($feed->last_synced_at);
+    }
+
+    public function test_a_reactivation_counts_towards_the_limit(): void
+    {
+        $feed = $this->feed();
+        $this->fill($feed, 4000);
+        $booking = $this->booking($feed, 'back@example.test', '2027-03-05', '2027-03-07', now()->subDay());
+
+        try {
+            $this->import($feed, self::calendar(
+                self::stay('back@example.test', '20270305', '20270307'),
+                self::vevent('DTSTART;VALUE=DATE:20270501'),
+            ));
+            $this->fail('The feed was accepted.');
+        } catch (FeedImportException $exception) {
+            $this->assertSame(self::OVER_LIMIT_MESSAGE, $exception->getMessage());
+        }
+
+        $this->assertNotNull($booking->fresh()->cancelled_at);
+    }
+
+    public function test_a_feed_stored_over_the_limit_recovers_with_a_smaller_calendar(): void
+    {
+        $feed = $this->feed();
+        $this->fill($feed, 4500);
+
+        $result = $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
+
+        $this->assertSame(4500, $result->cancelled);
+        $this->assertSame(1, $this->upcoming($feed));
+    }
+
+    public function test_past_and_cancelled_bookings_do_not_count_towards_the_limit(): void
+    {
+        // Already 11 January there, so a stay checking out on that day is past.
+        $feed = $this->feed('Pacific/Auckland');
+        $this->fill($feed, 3999);
+        $this->fill($feed, 10, '2027-01-08', '2027-01-11', prefix: 'past');
+        $this->fill($feed, 10, cancelledAt: '2027-01-09 12:00:00', prefix: 'cancelled');
+
+        $result = $this->import($feed, self::calendar(
+            self::stay('new@example.test', '20270401', '20270402'),
+            self::vevent('DTSTART;VALUE=DATE:20270501'),
+        ));
+
+        $this->assertSame(1, $result->created);
+        $this->assertSame(4020, $feed->bookings()->count());
+    }
+
+    public function test_repeated_new_ids_never_leave_more_than_4000_upcoming_bookings(): void
+    {
+        $feed = $this->feed();
+        $counts = [];
+
+        foreach (['a', 'b', 'c'] as $round) {
+            $events = [self::vevent('DTSTART;VALUE=DATE:20270501')];
+
+            for ($index = 0; $index < 1999; $index++) {
+                $events[] = self::stay("{$round}-{$index}@example.test", '20270401', '20270402');
+            }
+
+            try {
+                $this->import($feed, self::calendar(...$events));
+            } catch (FeedImportException $exception) {
+                $this->assertSame(self::OVER_LIMIT_MESSAGE, $exception->getMessage());
+            }
+
+            $counts[] = $this->upcoming($feed);
+        }
+
+        $this->assertSame([1999, 3998, 3998], $counts);
+    }
+
+    public function test_an_over_limit_feed_leaves_other_feeds_syncing_and_queues_no_detection(): void
+    {
+        Queue::fake();
+        $full = $this->feed();
+        $other = $this->feed();
+        $this->fill($full, 4000);
+        Http::preventStrayRequests();
+        Http::fake([
+            $full->url => Http::response(self::calendar(
+                self::stay('new@example.test', '20270401', '20270402'),
+                self::vevent('DTSTART;VALUE=DATE:20270501'),
+            )),
+            $other->url => Http::response(self::calendar(self::stay('new@example.test', '20270401', '20270402'))),
+        ]);
+
+        $this->artisan('feed:sync')->assertFailed();
+
+        $this->assertSame(self::OVER_LIMIT_MESSAGE, $full->fresh()->last_error);
+        $this->assertNull($full->fresh()->last_synced_at);
+        $this->assertSame(1, $this->upcoming($other));
+        Queue::assertPushed(DetectConflicts::class, 1);
+        Queue::assertPushed(
+            DetectConflicts::class,
+            fn (DetectConflicts $job): bool => $job->propertyId === $other->property_id,
+        );
+    }
+
     private function feed(string $timezone = 'Europe/Athens'): Feed
     {
         return Feed::factory()->for(Property::factory()->state(['timezone' => $timezone]))->create();
@@ -373,6 +523,39 @@ class FeedImportTest extends TestCase
             'ends_on' => $endsOn,
             'cancelled_at' => $cancelledAt,
         ]);
+    }
+
+    /**
+     * Inserts that many bookings with the same dates, too many to create one by one.
+     */
+    private function fill(
+        Feed $feed,
+        int $count,
+        string $startsOn = '2027-02-01',
+        string $endsOn = '2027-02-02',
+        ?string $cancelledAt = null,
+        string $prefix = 'filler',
+    ): void {
+        $rows = [];
+
+        for ($index = 0; $index < $count; $index++) {
+            $rows[] = [
+                'feed_id' => $feed->id,
+                'uid' => "{$prefix}-{$index}@example.test",
+                'starts_on' => $startsOn,
+                'ends_on' => $endsOn,
+                'cancelled_at' => $cancelledAt,
+            ];
+        }
+
+        foreach (array_chunk($rows, 500) as $chunk) {
+            Booking::query()->insert($chunk);
+        }
+    }
+
+    private function upcoming(Feed $feed): int
+    {
+        return $feed->bookings()->whereNull('cancelled_at')->where('ends_on', '>', '2027-01-10')->count();
     }
 
     /**

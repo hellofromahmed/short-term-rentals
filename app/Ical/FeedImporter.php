@@ -18,6 +18,9 @@ use Throwable;
  */
 class FeedImporter
 {
+    /** One file holds at most 2,000 events, so only kept bookings can take a feed this far. */
+    private const MAX_UPCOMING_BOOKINGS = 4000;
+
     private const SKIP_DESCRIPTIONS = [
         'without_id' => 'without a usable ID',
         'long_id' => 'with an ID over 512 bytes',
@@ -144,6 +147,15 @@ class FeedImporter
                     $cancelled++;
                 }
             }
+        }
+
+        // Checked on the result, inside the transaction: throwing undoes every booking write above.
+        $upcoming = $lockedFeed->bookings()->whereNull('cancelled_at')->where('ends_on', '>', $today)->count();
+
+        if ($upcoming > self::MAX_UPCOMING_BOOKINGS) {
+            throw new FeedImportException(
+                'The feed would have more than 4,000 upcoming bookings, so nothing was imported.',
+            );
         }
 
         $lockedFeed->update(['last_synced_at' => now(), 'last_error' => $this->notes($calendar)]);
