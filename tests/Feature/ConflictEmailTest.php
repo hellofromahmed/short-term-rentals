@@ -146,7 +146,7 @@ class ConflictEmailTest extends TestCase
     public function test_each_property_gets_its_own_email(): void
     {
         $this->conflict();
-        $other = Conflict::factory()->create();
+        $other = $this->conflictElsewhere();
         $other->bookingA->feed->property->update(['name' => 'Other place', 'email' => 'other@example.com']);
         $this->travel(31)->minutes();
 
@@ -572,7 +572,7 @@ class ConflictEmailTest extends TestCase
     {
         $this->property->forceFill(['conflicts_emailed_at' => now()->addMinutes(31)])->save();
         $this->conflict();
-        $other = Conflict::factory()->create();
+        $other = $this->conflictElsewhere();
         $this->travel(31)->minutes();
 
         $this->notify();
@@ -967,6 +967,17 @@ class ConflictEmailTest extends TestCase
         }
 
         putenv($process === false ? $name : "{$name}={$process}");
+    }
+
+    /**
+     * A conflict of another property. Its dates are fixed, because the factory's follow the real
+     * clock and could have ended by the time this class travels to.
+     */
+    private function conflictElsewhere(): Conflict
+    {
+        $booking = Booking::factory()->create(['starts_on' => '2027-02-01', 'ends_on' => '2027-02-05']);
+
+        return Conflict::factory()->create(['booking_a_id' => $booking->id]);
     }
 
     private function emailedAt(): ?string
