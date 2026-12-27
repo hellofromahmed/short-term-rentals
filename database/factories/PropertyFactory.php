@@ -20,6 +20,15 @@ class PropertyFactory extends Factory
         return [
             'name' => fake()->words(2, true),
             'timezone' => fake()->timezone(),
+            'email' => fake()->userName().'@example.com',
         ];
+    }
+
+    /**
+     * A property whose host has given no address, so it is sent nothing.
+     */
+    public function withoutEmail(): static
+    {
+        return $this->state(['email' => null]);
     }
 }
