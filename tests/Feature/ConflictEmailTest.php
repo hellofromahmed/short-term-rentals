@@ -371,8 +371,11 @@ class ConflictEmailTest extends TestCase
         $this->assertDatabaseCount('jobs', 2);
     }
 
+    /**
+     * @param  array<string, mixed>  $settings
+     */
     #[DataProvider('mailersThatWriteToTheLog')]
-    public function test_refuses_a_mailer_that_writes_to_the_log(string $mailer): void
+    public function test_refuses_a_mailer_that_writes_to_the_log(string $mailer, array $settings = []): void
     {
         $conflict = $this->conflict();
         $this->travel(31)->minutes();
@@ -380,6 +383,7 @@ class ConflictEmailTest extends TestCase
             'mail.default' => $mailer,
             'mail.mailers.nested' => ['transport' => 'roundrobin', 'mailers' => ['array', 'failover']],
         ]);
+        config($settings);
         $logged = [];
         Event::listen(function (MessageLogged $event) use (&$logged): void {
             $logged[] = $event;
@@ -407,7 +411,7 @@ class ConflictEmailTest extends TestCase
     }
 
     /**
-     * @return array<string, array{string}>
+     * @return array<string, array{0: string, 1?: array<string, mixed>}>
      */
     public static function mailersThatWriteToTheLog(): array
     {
@@ -415,6 +419,20 @@ class ConflictEmailTest extends TestCase
             'log' => ['log'],
             'failover ending in log' => ['failover'],
             'log two levels down' => ['nested'],
+            'transport in another letter case' => ['log', ['mail.mailers.log.transport' => 'Log']],
+            'smtp with a log URL' => ['smtp', ['mail.mailers.smtp.url' => 'log://default']],
+            'smtp with a log driver in the URL' => [
+                'smtp',
+                ['mail.mailers.smtp.url' => 'smtp://mail.example.test?driver=log'],
+            ],
+            'failover member with a log URL' => ['failover', [
+                'mail.mailers.failover.mailers' => ['array', 'smtp'],
+                'mail.mailers.smtp.url' => 'log://default',
+            ]],
+            'roundrobin member with a log URL' => ['roundrobin', [
+                'mail.mailers.roundrobin.mailers' => ['array', 'smtp'],
+                'mail.mailers.smtp.url' => 'log://default',
+            ]],
         ];
     }
 

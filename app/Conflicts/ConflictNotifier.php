@@ -60,7 +60,7 @@ class ConflictNotifier
             return;
         }
 
-        if ($this->writesToLog((string) config('mail.default'))) {
+        if ($this->writesToLog()) {
             // The conflicts stay unsent, so they go out once the mailer is changed.
             Log::warning('Conflict emails are not sent with a mailer that writes to the log. Set MAIL_MAILER.', [
                 'property_id' => $property->id,
@@ -75,15 +75,15 @@ class ConflictNotifier
     }
 
     /**
-     * The `log` mailer would put the address and the message into the log files. `failover` and
-     * `roundrobin` name other mailers, which are checked too.
+     * The `log` transport would put the address and the message into the log files. The transport
+     * Laravel built is asked, because `MAIL_URL` can replace the configured one. `failover` and
+     * `roundrobin` print their members, as in `failover(log array)`.
      */
-    private function writesToLog(string $mailer): bool
+    private function writesToLog(): bool
     {
-        $config = config("mail.mailers.{$mailer}", []);
+        $transport = (string) Mail::mailer()->getSymfonyTransport();
 
-        return ($config['transport'] ?? null) === 'log'
-            || collect($config['mailers'] ?? [])->contains(fn (string $name): bool => $this->writesToLog($name));
+        return preg_match('/(?<![^ (])log(?![^ )])/', $transport) === 1;
     }
 
     private function cutoff(): CarbonImmutable
