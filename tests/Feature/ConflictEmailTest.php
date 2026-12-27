@@ -420,6 +420,7 @@ class ConflictEmailTest extends TestCase
             'log' => ['log'],
             'failover ending in log' => ['failover'],
             'log two levels down' => ['nested'],
+            'failover starting with log' => ['failover', ['mail.mailers.failover.mailers' => ['log', 'array']]],
             'transport in another letter case' => ['log', ['mail.mailers.log.transport' => 'Log']],
             'smtp with a log URL' => ['smtp', ['mail.mailers.smtp.url' => 'log://default']],
             'smtp with a log driver in the URL' => [
@@ -435,6 +436,19 @@ class ConflictEmailTest extends TestCase
                 'mail.mailers.smtp.url' => 'log://default',
             ]],
         ];
+    }
+
+    public function test_a_mail_server_with_log_in_its_name_is_not_refused(): void
+    {
+        config(['mail.default' => 'smtp', 'mail.mailers.smtp.url' => 'smtp://log.example.test:25']);
+        // Stops the send before a connection is made.
+        Event::listen(MessageSending::class, fn (): bool => false);
+        $conflict = $this->conflict();
+        $this->travel(31)->minutes();
+
+        $this->notify();
+
+        $this->assertNotNull($conflict->fresh()->notified_at);
     }
 
     public function test_an_empty_mail_url_leaves_the_other_mail_settings_in_use(): void
