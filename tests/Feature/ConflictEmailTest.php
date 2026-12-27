@@ -14,6 +14,7 @@ use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Mail\Events\MessageSending;
+use Illuminate\Mail\Transport\ArrayTransport;
 use Illuminate\Queue\Attributes\UniqueFor;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -371,8 +372,11 @@ class ConflictEmailTest extends TestCase
         $this->assertDatabaseCount('jobs', 2);
     }
 
+    /**
+     * @param  array<string, mixed>  $settings
+     */
     #[DataProvider('mailersThatWriteToTheLog')]
-    public function test_refuses_a_mailer_that_writes_to_the_log(string $mailer): void
+    public function test_refuses_a_mailer_that_writes_to_the_log(string $mailer, array $settings = []): void
     {
         $conflict = $this->conflict();
         $this->travel(31)->minutes();
@@ -380,6 +384,7 @@ class ConflictEmailTest extends TestCase
             'mail.default' => $mailer,
             'mail.mailers.nested' => ['transport' => 'roundrobin', 'mailers' => ['array', 'failover']],
         ]);
+        config($settings);
         $logged = [];
         Event::listen(function (MessageLogged $event) use (&$logged): void {
             $logged[] = $event;
@@ -407,7 +412,7 @@ class ConflictEmailTest extends TestCase
     }
 
     /**
-     * @return array<string, array{string}>
+     * @return array<string, array{0: string, 1?: array<string, mixed>}>
      */
     public static function mailersThatWriteToTheLog(): array
     {
@@ -415,7 +420,66 @@ class ConflictEmailTest extends TestCase
             'log' => ['log'],
             'failover ending in log' => ['failover'],
             'log two levels down' => ['nested'],
+            'failover starting with log' => ['failover', ['mail.mailers.failover.mailers' => ['log', 'array']]],
+            'transport in another letter case' => ['log', ['mail.mailers.log.transport' => 'Log']],
+            'smtp with a log URL' => ['smtp', ['mail.mailers.smtp.url' => 'log://default']],
+            'smtp with a log driver in the URL' => [
+                'smtp',
+                ['mail.mailers.smtp.url' => 'smtp://mail.example.test?driver=log'],
+            ],
+            'failover member with a log URL' => ['failover', [
+                'mail.mailers.failover.mailers' => ['array', 'smtp'],
+                'mail.mailers.smtp.url' => 'log://default',
+            ]],
+            'roundrobin member with a log URL' => ['roundrobin', [
+                'mail.mailers.roundrobin.mailers' => ['array', 'smtp'],
+                'mail.mailers.smtp.url' => 'log://default',
+            ]],
         ];
+    }
+
+    public function test_a_mail_server_with_log_in_its_name_is_not_refused(): void
+    {
+        config(['mail.default' => 'smtp', 'mail.mailers.smtp.url' => 'smtp://log.example.test:25']);
+        // Stops the send before a connection is made.
+        Event::listen(MessageSending::class, fn (): bool => false);
+        $conflict = $this->conflict();
+        $this->travel(31)->minutes();
+
+        $this->notify();
+
+        $this->assertNotNull($conflict->fresh()->notified_at);
+    }
+
+    public function test_an_empty_mail_url_leaves_the_other_mail_settings_in_use(): void
+    {
+        $smtp = $this->sendWithMailSettings([
+            'MAIL_URL' => '',
+            'MAIL_HOST' => 'mail.example.test',
+            'MAIL_PORT' => '1025',
+        ]);
+
+        $this->assertSame('mail.example.test', $smtp['host']);
+        $this->assertSame('1025', $smtp['port']);
+    }
+
+    public function test_a_mail_url_is_used(): void
+    {
+        $smtp = $this->sendWithMailSettings([
+            'MAIL_URL' => 'smtp://user:secret@mail.example.test:2525',
+            'MAIL_HOST' => 'unused.example.test',
+            'MAIL_PORT' => '1025',
+        ]);
+
+        $this->assertSame('mail.example.test', $smtp['host']);
+        $this->assertSame(2525, $smtp['port']);
+    }
+
+    public function test_the_mailer_is_smtp_when_none_is_named(): void
+    {
+        $mail = $this->mailConfigWith(['MAIL_MAILER' => null]);
+
+        $this->assertSame('smtp', $mail['default']);
     }
 
     public function test_the_job_and_the_mail_server_are_limited_below_the_worker(): void
@@ -465,6 +529,76 @@ class ConflictEmailTest extends TestCase
             }
         });
         config(['mail.default' => 'broken', 'mail.mailers.broken' => ['transport' => 'broken']]);
+    }
+
+    /**
+     * Sends a conflict email through the `smtp` mailer of `config/mail.php`, as read with these
+     * environment variables. No connection is made.
+     *
+     * @param  array<string, string>  $environment
+     * @return array<string, mixed> what the SMTP transport was built from
+     */
+    private function sendWithMailSettings(array $environment): array
+    {
+        config([
+            'mail.default' => 'smtp',
+            'mail.mailers.smtp' => $this->mailConfigWith($environment)['mailers']['smtp'],
+        ]);
+        $built = [];
+        Mail::extend('smtp', function (array $config) use (&$built): ArrayTransport {
+            $built = $config;
+
+            return Mail::mailer('array')->getSymfonyTransport();
+        });
+        $conflict = $this->conflict();
+        $this->travel(31)->minutes();
+
+        $this->notify();
+
+        $this->assertNotNull($conflict->fresh()->notified_at);
+
+        return $built;
+    }
+
+    /**
+     * @param  array<string, ?string>  $environment  null removes the variable
+     * @return array<string, mixed>
+     */
+    private function mailConfigWith(array $environment): array
+    {
+        $before = [];
+
+        foreach (array_keys($environment) as $name) {
+            $before[$name] = [$_ENV[$name] ?? null, $_SERVER[$name] ?? null, getenv($name)];
+        }
+
+        try {
+            foreach ($environment as $name => $value) {
+                $this->setEnvironmentVariable($name, $value, $value, $value ?? false);
+            }
+
+            return require config_path('mail.php');
+        } finally {
+            foreach ($before as $name => $values) {
+                $this->setEnvironmentVariable($name, ...$values);
+            }
+        }
+    }
+
+    private function setEnvironmentVariable(string $name, ?string $env, ?string $server, string|false $process): void
+    {
+        $_ENV[$name] = $env;
+        $_SERVER[$name] = $server;
+
+        if ($env === null) {
+            unset($_ENV[$name]);
+        }
+
+        if ($server === null) {
+            unset($_SERVER[$name]);
+        }
+
+        putenv($process === false ? $name : "{$name}={$process}");
     }
 
     private function notify(): void

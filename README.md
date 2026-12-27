@@ -146,9 +146,10 @@ Use only fake addresses locally. No command prints an address back, so if you mi
 - A conflict is emailed once, and again if it goes away and comes back. An email **may arrive more than once**, for example when the worker dies just after sending it.
 - A new address is told about all open conflicts. While a property has no address, they wait.
 - If the mail server is down, the conflicts stay unsent and are tried again.
-- With `MAIL_MAILER=log`, or a `failover` or `roundrobin` mailer that includes `log`, nothing is sent: the address and message would end up in the log files. The conflicts stay unsent and the worker logs a warning.
+- With `MAIL_MAILER=log`, a `MAIL_URL` that selects the `log` mailer, or a `failover` or `roundrobin` mailer that includes `log`, nothing is sent: the address and message would end up in the log files. The conflicts stay unsent and the worker logs a warning.
+- `MAIL_URL` is optional and replaces the matching `MAIL_*` settings. Start it with `smtp://`, not `smtps://`, and use port 465 for implicit TLS. An empty `MAIL_URL` is ignored.
 
-There is no limit on emails per hour yet. **Do not configure a real mail provider, or release the app, until there is one** ([#33](https://github.com/hellofromahmed/short-term-rentals/issues/33)).
+There is no limit on emails per hour yet. **Do not configure a real mail provider, or release the app, until there is one** ([#33](https://github.com/hellofromahmed/short-term-rentals/issues/33)), and until `failover` and `roundrobin` mailers no longer log addresses or usernames when a send fails ([#36](https://github.com/hellofromahmed/short-term-rentals/issues/36)).
 
 #### Check a feed before you rely on it
 
