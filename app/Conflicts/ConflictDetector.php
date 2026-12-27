@@ -21,12 +21,12 @@ use stdClass;
  * timezone), they come from different feeds, their nights overlap and their dates are not the same.
  *
  * A property over the upcoming booking limit is not searched, but open conflicts that no longer
- * hold are still resolved.
+ * hold are still resolved. `checks_paused_at` says since when, so that the host can be told.
  */
 class ConflictDetector
 {
     /** Feeds are untrusted, and two large ones could overlap in millions of pairs. */
-    private const MAX_OPEN_CONFLICTS = 1000;
+    public const MAX_OPEN_CONFLICTS = 1000;
 
     /** The search can slow down with the square of the bookings, and feeds are untrusted. */
     private const MAX_UPCOMING_BOOKINGS = 10000;
@@ -40,6 +40,12 @@ class ConflictDetector
         if ($warning !== null) {
             Log::warning($warning, ['property_id' => $propertyId]);
         }
+    }
+
+    public function isOverBookingLimit(Property $property): bool
+    {
+        // Counted before loading: the number of feeds, and so of bookings, is not limited.
+        return $this->activeBookingsQuery($property)->count() > self::MAX_UPCOMING_BOOKINGS;
     }
 
     /**
@@ -56,8 +62,10 @@ class ConflictDetector
             return null;
         }
 
-        // Counted before loading: the number of feeds, and so of bookings, is not limited.
-        if ($this->activeBookingsQuery($property)->count() > self::MAX_UPCOMING_BOOKINGS) {
+        $overLimit = $this->isOverBookingLimit($property);
+        $this->recordPause($property, $overLimit);
+
+        if ($overLimit) {
             // Only the bookings in open conflicts. Judging them against part of the property's
             // bookings would resolve conflicts that still hold.
             $this->resolveFalseConflicts($property, $this->bookingsInOpenConflicts($property)->keyBy('id'));
@@ -97,6 +105,27 @@ class ConflictDetector
         }
 
         return $capped ? 'A property has too many conflicts to record them all.' : null;
+    }
+
+    /**
+     * Writes only on a change. Leaving the limit also forgets that the host was told, so going over
+     * it again tells them again.
+     */
+    private function recordPause(Property $property, bool $paused): void
+    {
+        $changes = match (true) {
+            $paused && $property->checks_paused_at === null => ['checks_paused_at' => now()],
+            ! $paused && $property->checks_paused_at !== null => [
+                'checks_paused_at' => null,
+                'checks_paused_notified_at' => null,
+            ],
+            default => [],
+        };
+
+        if ($changes !== []) {
+            // Through the base query, so that `updated_at` is left alone.
+            Property::query()->whereKey($property->id)->toBase()->update($changes);
+        }
     }
 
     /**

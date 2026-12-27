@@ -32,4 +32,18 @@ class Property extends Model
     {
         return $this->hasManyThrough(Booking::class, Feed::class);
     }
+
+    /**
+     * The app sets these, so they are not fillable.
+     *
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return [
+            'conflicts_emailed_at' => 'datetime',
+            'checks_paused_at' => 'datetime',
+            'checks_paused_notified_at' => 'datetime',
+        ];
+    }
 }
