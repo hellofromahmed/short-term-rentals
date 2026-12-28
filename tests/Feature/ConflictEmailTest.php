@@ -942,9 +942,6 @@ class ConflictEmailTest extends TestCase
         $this->assertDoesNotMatchRegularExpression('/^Bcc:/mi', $email->toString());
     }
 
-    /**
-     * A transport whose error quotes the recipient and the message, as an SMTP server's can.
-     */
     public function test_a_server_that_is_not_local_and_offers_no_tls_is_sent_nothing_but_the_greeting(): void
     {
         $this->useStubServer('plain', '127.1');
@@ -1046,9 +1043,13 @@ class ConflictEmailTest extends TestCase
         ];
     }
 
-    public function test_a_local_server_without_tls_is_sent_the_email(): void
+    /**
+     * @param  array<string, mixed>  $settings
+     */
+    #[DataProvider('localServerSettings')]
+    public function test_a_local_server_without_tls_is_sent_the_email(array $settings): void
     {
-        $this->useStubServer('plain', '127.0.0.1');
+        $this->useStubServer('plain', '127.0.0.1', settings: $settings);
         $conflict = $this->conflict();
         $this->travel(31)->minutes();
 
@@ -1056,6 +1057,17 @@ class ConflictEmailTest extends TestCase
 
         $this->assertContains('RCPT TO:<host@example.com>', $this->linesReceived());
         $this->assertNotNull($conflict->fresh()->notified_at);
+    }
+
+    /**
+     * @return array<string, array{array<string, mixed>}>
+     */
+    public static function localServerSettings(): array
+    {
+        return [
+            'default' => [[]],
+            'certificate checks off' => [['verify_peer' => false]],
+        ];
     }
 
     /**
@@ -1135,6 +1147,10 @@ class ConflictEmailTest extends TestCase
             'turned off by the URL' => [['url' => 'smtp://mail.example.test:587?require_tls=false'], true],
             'STARTTLS turned off by the URL' => [['url' => 'smtp://mail.example.test:587?auto_tls=0'], true],
             'mailpit host replaced by the URL' => [['url' => 'smtp://mailpit:1025?host=mail.example.test'], true],
+            'local host replaced by the URL' => [
+                ['host' => '127.0.0.1', 'url' => 'smtp://mail.example.test:587'],
+                true,
+            ],
             'private address' => [['host' => '192.168.1.10'], true],
             'other loopback address' => [['host' => '127.0.0.2'], true],
             'local name in another letter case' => [['host' => 'LOCALHOST'], true],
@@ -1149,6 +1165,9 @@ class ConflictEmailTest extends TestCase
         ];
     }
 
+    /**
+     * A transport whose error quotes the recipient and the message, as an SMTP server's can.
+     */
     private function breakTheMailServer(): void
     {
         Mail::extend('broken', fn () => new class extends AbstractTransport
