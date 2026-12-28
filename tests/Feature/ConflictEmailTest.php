@@ -11,14 +11,17 @@ use App\Models\Booking;
 use App\Models\Conflict;
 use App\Models\Feed;
 use App\Models\Property;
+use Closure;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Mail\Events\MessageSending;
 use Illuminate\Mail\Transport\ArrayTransport;
 use Illuminate\Queue\Attributes\UniqueFor;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use PHPUnit\Framework\Attributes\DataProvider;
 use ReflectionClass;
@@ -26,10 +29,12 @@ use RuntimeException;
 use Symfony\Component\Mailer\SentMessage;
 use Symfony\Component\Mailer\Transport\AbstractTransport;
 use Symfony\Component\Mime\Email;
+use Tests\BuildsCalendars;
 use Tests\TestCase;
 
 class ConflictEmailTest extends TestCase
 {
+    use BuildsCalendars;
     use RefreshDatabase;
 
     private Property $property;
@@ -1071,9 +1076,105 @@ class ConflictEmailTest extends TestCase
         }
     }
 
+    public function test_calendars_that_change_their_event_ids_are_emailed_about_once(): void
+    {
+        $download = 0;
+        $this->fakeCalendars(function () use (&$download): string {
+            return 'download-'.++$download;
+        });
+        $this->syncAndNotify();
+        $this->travel(15)->minutes();
+        $this->syncAndNotify();
+        $this->assertCount(0, $this->sent());
+
+        $this->travel(15)->minutes();
+        $this->syncAndNotify();
+        $this->assertCount(1, $this->sent());
+
+        // Past the hour between emails, several times over.
+        for ($sync = 0; $sync < 12; $sync++) {
+            $this->travel(15)->minutes();
+            $this->syncAndNotify();
+        }
+
+        $this->assertCount(1, $this->sent());
+        // Each sync replaced both bookings.
+        $this->assertDatabaseCount('bookings', 30);
+        $this->assertSame(1, Conflict::query()->whereNull('resolved_at')->count());
+    }
+
+    public function test_event_ids_that_alternate_are_not_emailed_about_again(): void
+    {
+        $uid = 'x';
+        $this->fakeCalendars(function () use (&$uid): string {
+            return $uid;
+        });
+        $this->syncAndNotify();
+        $this->travel(31)->minutes();
+        $this->notify();
+        $this->assertCount(1, $this->sent());
+
+        foreach (['y', 'x'] as $uid) {
+            $this->travel(61)->minutes();
+            $this->syncAndNotify();
+            $this->travel(61)->minutes();
+            $this->notify();
+        }
+
+        $this->assertCount(1, $this->sent());
+    }
+
+    public function test_a_new_link_with_new_event_ids_is_not_emailed_about_again(): void
+    {
+        $uid = 'before';
+        $this->fakeCalendars(function () use (&$uid): string {
+            return $uid;
+        });
+        $this->syncAndNotify();
+        $this->travel(31)->minutes();
+        $this->notify();
+        $this->assertCount(1, $this->sent());
+
+        $this->artisan('feed:update', ['feed' => (string) $this->first->id])
+            ->expectsQuestion('Feed URL', 'https://calendar.example.test/new-link.ics')
+            ->assertSuccessful();
+        $uid = 'after';
+        $this->travel(61)->minutes();
+        $this->syncAndNotify();
+        $this->travel(61)->minutes();
+        $this->notify();
+
+        $this->assertCount(1, $this->sent());
+        $this->assertDatabaseCount('bookings', 4);
+    }
+
     private function notify(): void
     {
         $this->artisan('conflict:notify')->assertSuccessful();
+    }
+
+    /**
+     * Every download of either calendar holds one stay, overlapping the other's.
+     *
+     * @param  Closure(): string  $uid  asked on each download
+     */
+    private function fakeCalendars(Closure $uid): void
+    {
+        $second = $this->second->url;
+
+        Http::preventStrayRequests();
+        Http::fake(fn (Request $request) => Http::response(self::calendar($request->url() === $second
+            ? self::stay($uid(), '20270203', '20270208')
+            : self::stay($uid(), '20270201', '20270205'))));
+    }
+
+    /**
+     * Syncs every feed, which detects conflicts, and then does what the scheduler asks.
+     */
+    private function syncAndNotify(): void
+    {
+        $this->artisan('feed:sync')->assertSuccessful();
+        $this->notify();
     }
 
     /**
