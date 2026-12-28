@@ -19,6 +19,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
+use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Tests\BuildsCalendars;
@@ -723,6 +724,103 @@ class FeedImportTest extends TestCase
         ];
     }
 
+    #[DataProvider('sidesOfTheLargeBooking')]
+    public function test_the_20000_limit_counts_both_sides_of_a_conflict(int $higher, int $lower): void
+    {
+        $feed = $this->feed();
+        $other = Feed::factory()->create(['property_id' => $feed->property_id]);
+        // Stored before the booking, so it is `booking_b_id` of these conflicts.
+        $this->fill($other, $lower, prefix: 'lower');
+        $large = $this->booking($feed, 'large@example.test', '2025-01-01', '2025-01-03', now()->subDay());
+        $this->fill($other, $higher, prefix: 'higher');
+        $partners = fn (string $prefix): array => $other->bookings()->where('uid', 'like', "{$prefix}-%")
+            ->pluck('id')->all();
+        $this->resolvedConflicts($large, $partners('higher'));
+        $this->resolvedConflicts($large, $partners('lower'));
+        $this->fillPast($feed, 10000);
+
+        $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
+
+        $this->assertModelExists($large);
+        $this->assertSame(1, Conflict::count());
+    }
+
+    /**
+     * @return array<string, array{int, int}> partners with a higher ID, and with a lower one
+     */
+    public static function sidesOfTheLargeBooking(): array
+    {
+        return [
+            'only as booking b' => [0, 20001],
+            // Neither side is over the limit by itself.
+            'as both' => [10000, 10001],
+        ];
+    }
+
+    public function test_removes_the_lower_id_first_when_checkouts_are_equal(): void
+    {
+        $feed = $this->feed();
+        // The UIDs sort the other way round, as the index on them would return the rows.
+        $first = $this->booking($feed, 'z@example.test', '2025-01-01', '2025-01-03');
+        $second = $this->booking($feed, 'a@example.test', '2025-01-01', '2025-01-03');
+        $this->fillPast($feed, 9999);
+
+        $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
+
+        $this->assertModelMissing($first);
+        $this->assertModelExists($second);
+    }
+
+    public function test_a_feed_removed_after_the_import_is_not_an_error(): void
+    {
+        Log::spy();
+        $feed = $this->feed();
+        $this->fillPast($feed, 10001);
+
+        app(FeedImporter::class)->import(
+            $feed,
+            self::calendar(self::stay('new@example.test', '20270401', '20270402')),
+            fn () => DB::table('feeds')->where('id', $feed->id)->delete(),
+        );
+
+        Log::shouldNotHaveReceived('warning');
+    }
+
+    public function test_a_locked_property_is_logged_as_information(): void
+    {
+        Log::spy();
+        $feed = $this->feed();
+        $this->fillPast($feed, 10001);
+        $this->failThePropertyLock(3572);
+
+        $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
+
+        $this->assertSame(10002, $feed->bookings()->count());
+        Log::shouldHaveReceived('info')->once()->with(
+            'Old bookings were not removed: the property is locked.',
+            ['feed_id' => $feed->id],
+        );
+        Log::shouldNotHaveReceived('warning');
+    }
+
+    public function test_another_database_failure_is_a_warning_with_its_codes_only(): void
+    {
+        Log::spy();
+        $feed = $this->feed();
+        $this->fillPast($feed, 10001);
+        $this->failThePropertyLock(1205);
+
+        $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
+
+        Log::shouldHaveReceived('warning')->once()->withArgs(
+            fn (string $message, array $context): bool => $message === 'Old bookings were not removed.'
+                && $context['sqlstate'] === 'HY000'
+                && $context['driver_code'] === 1205
+                && ! str_contains($message.json_encode($context), 'secret-marker'),
+        );
+        Log::shouldNotHaveReceived('info');
+    }
+
     public function test_a_failing_prune_keeps_the_import_and_logs_nothing_secret(): void
     {
         Queue::fake();
@@ -749,7 +847,8 @@ class FeedImportTest extends TestCase
         Queue::assertPushed(DetectConflicts::class, 1);
         Log::shouldHaveReceived('warning')->once()->withArgs(
             fn (string $message, array $context): bool => $message === 'Old bookings were not removed.'
-                && array_keys($context) === ['feed_id', 'exception', 'file', 'line']
+                && array_keys($context) === ['feed_id', 'exception', 'sqlstate', 'driver_code', 'file', 'line']
+                && $context['sqlstate'] === null
                 && $context['feed_id'] === $feed->id
                 && ! str_contains(json_encode($context), 'secret-marker'),
         );
@@ -774,6 +873,13 @@ class FeedImportTest extends TestCase
         return [
             'empty' => [self::calendar()],
             'only events without an ID' => [self::calendar(self::vevent('DTSTART;VALUE=DATE:20270120'))],
+            'only IDs over 512 bytes' => [
+                self::calendar(self::stay(str_repeat('a', 513), '20270120', '20270122')),
+            ],
+            'long IDs and no ID' => [self::calendar(
+                self::stay(str_repeat('a', 513), '20270120', '20270122'),
+                self::vevent('DTSTART;VALUE=DATE:20270120'),
+            )],
         ];
     }
 
@@ -850,9 +956,12 @@ class FeedImportTest extends TestCase
 
         $this->assertCount(2, $transactions);
         [$import, $cleanUp] = $transactions;
+        $isMysql = DB::getDriverName() === 'mysql';
         $this->assertSame([], preg_grep('/from .properties./', $import));
         $this->assertMatchesRegularExpression('/from .properties./', $cleanUp[0]);
-        $this->assertSame(DB::getDriverName() === 'mysql', str_ends_with($cleanUp[0], 'for update nowait'));
+        $this->assertSame($isMysql, str_ends_with($cleanUp[0], 'for update nowait'));
+        $this->assertMatchesRegularExpression('/from .feeds./', $cleanUp[1]);
+        $this->assertSame($isMysql, str_ends_with($cleanUp[1], 'for update'));
     }
 
     private function feed(string $timezone = 'Europe/Athens'): Feed
@@ -909,19 +1018,41 @@ class FeedImportTest extends TestCase
     }
 
     /**
-     * @param  list<int>  $partnerIds  IDs higher than the booking's
+     * The lower ID of each pair is `booking_a_id`, as detection stores it.
+     *
+     * @param  list<int>  $partnerIds
      */
     private function resolvedConflicts(Booking $booking, array $partnerIds): void
     {
         $rows = array_map(fn (int $partnerId): array => [
-            'booking_a_id' => $booking->id,
-            'booking_b_id' => $partnerId,
+            'booking_a_id' => min($booking->id, $partnerId),
+            'booking_b_id' => max($booking->id, $partnerId),
             'resolved_at' => '2027-01-01 00:00:00',
         ], $partnerIds);
 
         foreach (array_chunk($rows, 500) as $chunk) {
             Conflict::query()->insert($chunk);
         }
+    }
+
+    /**
+     * Fails the clean-up's first query as MySQL would. SQLite has no row locks of its own.
+     */
+    private function failThePropertyLock(int $driverCode): void
+    {
+        $transactions = 0;
+        Event::listen(function (TransactionBeginning $event) use (&$transactions): void {
+            $transactions++;
+        });
+        DB::beforeExecuting(function (string $query) use (&$transactions, $driverCode): void {
+            // The second transaction is the clean-up's.
+            if ($transactions === 2 && preg_match('/from .properties./', $query)) {
+                $exception = new PDOException('secret-marker');
+                $exception->errorInfo = ['HY000', $driverCode, 'secret-marker'];
+
+                throw $exception;
+            }
+        });
     }
 
     private function upcoming(Feed $feed): int

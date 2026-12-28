@@ -9,6 +9,7 @@ use App\Models\Property;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use PDOException;
 use Throwable;
 
 /**
@@ -29,6 +30,9 @@ class OldBookingPruner
 
     private const CHUNK_SIZE = 500;
 
+    /** MySQL's error for a `nowait` lock that another transaction holds. */
+    private const LOCK_HELD_ERROR = 3572;
+
     /**
      * Never throws: the import stands, and the next successful sync tries again.
      *
@@ -46,7 +50,7 @@ class OldBookingPruner
         #[\SensitiveParameter] array $presentUids,
     ): void {
         // An empty calendar, or one with no usable ID, proves nothing about which bookings are gone.
-        if ($presentUids === []) {
+        if (! array_any($presentUids, fn (string $uid): bool => strlen($uid) <= CalendarParser::MAX_UID_BYTES)) {
             return;
         }
 
@@ -56,14 +60,32 @@ class OldBookingPruner
                 $this->removeBatch($feedId, $propertyId, $urlHash, $syncedAt, $presentUids);
             });
         } catch (Throwable $exception) {
-            // Never the message or the object: a query failure holds UIDs.
-            Log::warning('Old bookings were not removed.', [
-                'feed_id' => $feedId,
-                'exception' => $exception::class,
-                'file' => $exception->getFile(),
-                'line' => $exception->getLine(),
-            ]);
+            $this->logSkippedRun($feedId, $exception);
         }
+    }
+
+    /**
+     * Never the message or the object: a query failure holds UIDs. The two error codes hold neither.
+     */
+    private function logSkippedRun(int $feedId, Throwable $exception): void
+    {
+        [$sqlState, $driverCode] = ($exception instanceof PDOException ? $exception->errorInfo : null) ?? [null, null];
+
+        // Conflict detection holds the property, which is expected.
+        if ($driverCode === self::LOCK_HELD_ERROR) {
+            Log::info('Old bookings were not removed: the property is locked.', ['feed_id' => $feedId]);
+
+            return;
+        }
+
+        Log::warning('Old bookings were not removed.', [
+            'feed_id' => $feedId,
+            'exception' => $exception::class,
+            'sqlstate' => $sqlState,
+            'driver_code' => $driverCode,
+            'file' => $exception->getFile(),
+            'line' => $exception->getLine(),
+        ]);
     }
 
     /**
