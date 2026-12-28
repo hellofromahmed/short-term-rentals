@@ -196,6 +196,16 @@ A feed can hold up to 4,000 upcoming bookings (not cancelled, ending after today
 1. Use `feed:update` to give it a link to a calendar without such events. The next sync cancels the future bookings that the calendar does not list.
 2. Only if the calendar always has one, use `feed:remove`, then `feed:add`. Removing deletes the feed's bookings and conflicts.
 
+#### Old bookings are removed
+
+**The app permanently deletes old bookings.** A booking is old when it is cancelled, or its checkout day is today or earlier in the property's timezone. Each feed keeps about 10,000 of them. When a successful sync finds more, it deletes the extra ones and their resolved double-booking records: cancelled bookings first, then past ones, the earliest checkout first in each.
+
+It never deletes a booking that the calendar just synced still lists, one in a double booking that is still open, or an upcoming booking that is not cancelled. A calendar with no events, or none with a usable ID, deletes nothing.
+
+One sync deletes at most 5,000 bookings and 20,000 double-booking records, so a large backlog takes several syncs, and a feed can stay over the limit meanwhile. A sync can also skip the clean-up, for example while conflicts are being checked, and the next successful one tries again.
+
+The limit does not preserve history against a broken or hostile calendar: one that keeps sending past events with new IDs can push out real stays. The number of resolved double-booking records and of feeds per property is not limited.
+
 ### Scheduled syncing
 
 While the stack is running, the `scheduler` service asks the queue worker to sync every feed every 15 minutes. It downloads nothing itself; the jobs are those of [queued syncing](#queued-syncing). A feed that keeps failing is tried again each time; it is not paused.

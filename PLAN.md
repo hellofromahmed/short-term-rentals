@@ -85,6 +85,15 @@ A download also writes nothing, to bookings or feed status, when the feed's link
 - A valid calendar with no events cancels nothing.
 - `last_error` holds only counts and app-defined text. `uid` is untrusted text: keep it out of email headers and logs.
 
+### Old bookings
+- A booking is old when it is cancelled, or ends on or before today (property timezone). A feed keeps about 10,000; the rest, and their resolved conflicts, are deleted permanently.
+- Cancelled bookings go first, then past ones, earliest checkout first in each.
+- Never deleted: a booking listed in the calendar just imported (skipped events included), a booking in an open conflict (either side), an active upcoming booking.
+- A calendar that is empty or has no usable ID deletes nothing.
+- Deleting happens after the import has committed, in its own transaction, at most 5,000 bookings and 20,000 resolved conflict rows a run. A feed therefore converges to the limit over several successful imports.
+- A run is skipped when conflict detection holds the property, the feed link changed or a newer import ran. `last_synced_at` is stored to the second, so two imports within one second pass that last check. A skipped or failed run leaves the import in place; the next successful sync tries again.
+- Accepted: the limit does not preserve history against a broken or hostile feed, and resolved conflicts and feeds per property stay uncapped (#42).
+
 ## Phases
 | Phase | Build | Done when | You practise | Rough hours |
 |---|---|---|---|---|
