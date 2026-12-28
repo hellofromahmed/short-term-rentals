@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Conflicts\ConflictDetector;
+use App\Ical\FeedImporter;
 use App\Ical\FeedSynchronizer;
 use App\Jobs\DetectConflicts;
 use App\Jobs\SyncFeed;
@@ -739,6 +740,70 @@ class ConflictDetectionTest extends TestCase
 
         $this->assertDatabaseCount('conflicts', 1);
         $this->assertSame([], $this->logged);
+    }
+
+    public function test_does_not_search_a_property_one_over_the_booking_limit(): void
+    {
+        $this->fill(9999);
+        $this->booking($this->first, '2029-02-01', '2029-02-05');
+        $this->booking($this->second, '2029-02-03', '2029-02-08');
+
+        $this->detect();
+
+        $this->assertDatabaseCount('conflicts', 0);
+        $this->assertSame('warning', $this->logged[0]->level);
+    }
+
+    #[DataProvider('sentStates')]
+    public function test_removing_old_bookings_between_detections_keeps_a_conflict_as_it_was(bool $emailed): void
+    {
+        $booking = $this->booking($this->first, '2027-02-01', '2027-02-05');
+        $this->booking($this->second, '2027-02-03', '2027-02-08');
+        $this->detect();
+        $old = Conflict::query()->sole();
+        $old->update(['notified_at' => $emailed ? now() : null]);
+        // Cancelled, with later checkouts, so that the conflict's booking is first in line to go.
+        $rows = [];
+
+        for ($index = 0; $index < 10000; $index++) {
+            $rows[] = [
+                'feed_id' => $this->first->id,
+                'uid' => "filler-{$index}@example.test",
+                'starts_on' => '2027-12-01',
+                'ends_on' => '2027-12-02',
+                'cancelled_at' => now(),
+            ];
+        }
+
+        foreach (array_chunk($rows, 500) as $chunk) {
+            Booking::query()->insert($chunk);
+        }
+
+        foreach (['a', 'b', 'c'] as $uid) {
+            $this->travel(1)->hours();
+            app(FeedImporter::class)->import($this->first, self::calendar(
+                self::stay("{$uid}@example.test", '20270201', '20270205'),
+            ));
+        }
+
+        $this->assertModelExists($booking);
+        // The booking of the conflict stays, and the bookings of the later rotations are gone again.
+        $this->assertSame(10000, $this->first->bookings()->whereNotNull('cancelled_at')->count());
+
+        $this->detect();
+
+        $new = $this->openConflict();
+        $this->assertNotSame($old->id, $new->id);
+        $this->assertEquals($old->notified_at, $new->notified_at);
+        $this->assertEquals($old->updated_at, $new->updated_at);
+    }
+
+    /**
+     * @return array<string, array{bool}>
+     */
+    public static function sentStates(): array
+    {
+        return ['emailed' => [true], 'not sent yet' => [false]];
     }
 
     public function test_finds_other_overlaps_next_to_stays_with_identical_dates(): void

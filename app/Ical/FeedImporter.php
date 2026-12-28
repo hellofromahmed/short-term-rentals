@@ -5,6 +5,7 @@ namespace App\Ical;
 use App\Models\Booking;
 use App\Models\Feed;
 use Carbon\CarbonImmutable;
+use Closure;
 use DateTimeZone;
 use Illuminate\Support\Facades\DB;
 use PDOException;
@@ -15,6 +16,8 @@ use Throwable;
  *
  * On success it writes `last_synced_at` and `last_error` on the feed row, so the caller has to
  * refresh its `$feed`. When it throws, nothing is written: the caller records the message.
+ *
+ * Once the import is committed, it runs `$afterCommit` and then removes old bookings over the limit.
  */
 class FeedImporter
 {
@@ -29,21 +32,29 @@ class FeedImporter
         'conflicting' => 'sharing an ID but not dates',
     ];
 
-    public function __construct(private CalendarParser $parser)
+    public function __construct(private CalendarParser $parser, private OldBookingPruner $pruner)
     {
         //
     }
 
     /**
+     * @param  (Closure(): void)|null  $afterCommit  must not throw
+     *
      * @throws FeedImportException
      */
-    public function import(Feed $feed, #[\SensitiveParameter] string $contents): ImportResult
-    {
+    public function import(
+        Feed $feed,
+        #[\SensitiveParameter] string $contents,
+        ?Closure $afterCommit = null,
+    ): ImportResult {
         try {
             $timezone = $this->propertyTimezone($feed);
             $calendar = $this->parser->parse($contents, $timezone);
 
-            return DB::transaction(fn (): ImportResult => $this->reconcile($feed, $calendar, $timezone), attempts: 3);
+            [$result, $syncedAt] = DB::transaction(
+                fn (): array => $this->reconcile($feed, $calendar, $timezone),
+                attempts: 3,
+            );
         } catch (PDOException $exception) {
             // The original holds the query bindings, which include UIDs. Keep only the SQLSTATE.
             $state = (string) $exception->getCode();
@@ -54,6 +65,14 @@ class FeedImporter
                 FeedImportException::DATABASE_FAILURE,
             );
         }
+
+        if ($afterCommit !== null) {
+            $afterCommit();
+        }
+
+        $this->pruner->prune($feed->id, $feed->property_id, $feed->url_hash, $syncedAt, $calendar->presentUids);
+
+        return $result;
     }
 
     private function propertyTimezone(Feed $feed): DateTimeZone
@@ -74,13 +93,15 @@ class FeedImporter
      * The download took place without a lock, so the link may have been replaced or removed since.
      * The hash is checked again under the lock, and nothing is written unless it still matches.
      *
+     * @return array{ImportResult, string} the result, and `last_synced_at` as it was stored
+     *
      * @throws FeedImportException
      */
     private function reconcile(
         Feed $feed,
         #[\SensitiveParameter] ParsedCalendar $calendar,
         DateTimeZone $timezone,
-    ): ImportResult {
+    ): array {
         $lockedFeed = Feed::query()->lockForUpdate()->find($feed->getKey());
 
         if ($lockedFeed === null || $lockedFeed->url_hash !== $feed->url_hash) {
@@ -160,7 +181,7 @@ class FeedImporter
 
         $lockedFeed->update(['last_synced_at' => now(), 'last_error' => $this->notes($calendar)]);
 
-        return new ImportResult(
+        $result = new ImportResult(
             $created,
             $updated,
             $cancelled,
@@ -168,6 +189,9 @@ class FeedImporter
             array_sum($calendar->skipped),
             $suppressed,
         );
+
+        // The stored value, to the second: `now()` has microseconds, which the column drops.
+        return [$result, $lockedFeed->getRawOriginal('last_synced_at')];
     }
 
     /**

@@ -10,7 +10,8 @@ use Throwable;
 /**
  * Downloads one feed, imports it and records a failure on the feed row. This is the one place
  * where errors are stripped of secrets, so it only ever throws a FeedImportException.
- * After a successful import it queues conflict detection for the property.
+ * After a successful import it queues conflict detection for the property, before old bookings are
+ * removed.
  *
  * On success the importer writes the feed row through its own instance, so refresh `$feed`.
  * Do not call it inside a transaction: the importer's retries need to own theirs.
@@ -31,7 +32,11 @@ class FeedSynchronizer
 
         try {
             // The contents are never held in a variable, only passed as a sensitive parameter.
-            $result = $this->importer->import($feed, $this->fetcher->fetch($feed->url));
+            $result = $this->importer->import(
+                $feed,
+                $this->fetcher->fetch($feed->url),
+                fn () => $this->queueConflictDetection($feed),
+            );
         } catch (FeedImportException $exception) {
             $failure = $exception;
         } catch (Throwable $exception) {
@@ -47,8 +52,6 @@ class FeedSynchronizer
 
             throw $failure;
         }
-
-        $this->queueConflictDetection($feed);
 
         return $result;
     }

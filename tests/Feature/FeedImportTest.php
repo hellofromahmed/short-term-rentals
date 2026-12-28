@@ -7,13 +7,19 @@ use App\Ical\FeedImportException;
 use App\Ical\ImportResult;
 use App\Jobs\DetectConflicts;
 use App\Models\Booking;
+use App\Models\Conflict;
 use App\Models\Feed;
 use App\Models\Property;
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
+use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Tests\BuildsCalendars;
@@ -505,6 +511,459 @@ class FeedImportTest extends TestCase
         );
     }
 
+    public function test_past_events_with_new_ids_leave_at_most_10000_old_bookings(): void
+    {
+        $feed = $this->feed();
+        $this->fillPast($feed, 9000);
+        $counts = [];
+
+        foreach (['a', 'b'] as $round) {
+            $events = [];
+
+            for ($index = 0; $index < 1999; $index++) {
+                $events[] = self::stay("{$round}-{$index}@example.test", '20261201', '20261202');
+            }
+
+            $this->import($feed, self::calendar(...$events));
+            $counts[] = $feed->bookings()->count();
+        }
+
+        $this->assertSame([10000, 10000], $counts);
+        $this->assertSame(1999, $feed->bookings()->where('uid', 'like', 'b-%')->count());
+    }
+
+    public function test_upcoming_events_with_new_ids_cap_cancelled_bookings_and_keep_active_ones(): void
+    {
+        $feed = $this->feed();
+        $this->fill($feed, 9999, cancelledAt: '2027-01-09 12:00:00');
+
+        foreach (['a', 'b', 'c'] as $round) {
+            $this->import($feed, self::calendar(
+                self::stay("{$round}-1@example.test", '20270401', '20270402'),
+                self::stay("{$round}-2@example.test", '20270403', '20270404'),
+            ));
+        }
+
+        $this->assertSame(10000, $feed->bookings()->whereNotNull('cancelled_at')->count());
+        $this->assertSame(2, $this->upcoming($feed));
+        $this->assertSame(10002, $feed->bookings()->count());
+    }
+
+    #[DataProvider('oldBookingCounts')]
+    public function test_removes_only_what_is_over_10000_old_bookings(int $old, int $left): void
+    {
+        // With microseconds, which the stored `last_synced_at` does not keep.
+        $this->travelTo('2027-01-10 12:00:00.654321');
+        $feed = $this->feed();
+        $this->fillPast($feed, $old);
+
+        $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
+
+        $this->assertSame($left + 1, $feed->bookings()->count());
+    }
+
+    /**
+     * @return array<string, array{int, int}>
+     */
+    public static function oldBookingCounts(): array
+    {
+        return [
+            'at the limit' => [10000, 10000],
+            'one over' => [10001, 10000],
+        ];
+    }
+
+    public function test_removes_cancelled_before_past_and_the_earliest_checkout_first(): void
+    {
+        $feed = $this->feed();
+        $pastOldest = $this->booking($feed, 'past-oldest@example.test', '2025-01-01', '2025-01-03');
+        $pastNext = $this->booking($feed, 'past-next@example.test', '2025-02-01', '2025-02-03');
+        $cancelledLate = $this->booking($feed, 'late@example.test', '2027-05-01', '2027-05-03', now()->subDay());
+        $cancelledEarly = $this->booking($feed, 'early@example.test', '2027-04-01', '2027-04-03', now()->subDay());
+        $this->fillPast($feed, 9997);
+        $calendar = self::calendar(self::stay('new@example.test', '20270401', '20270402'));
+        $all = [$pastOldest, $pastNext, $cancelledLate, $cancelledEarly];
+        $remaining = fn (): array => array_values(array_filter(
+            array_map(fn (Booking $booking): ?string => $booking->fresh()?->uid, $all),
+        ));
+
+        $this->import($feed, $calendar);
+        $this->assertSame(
+            ['past-oldest@example.test', 'past-next@example.test', 'late@example.test'],
+            $remaining(),
+        );
+
+        $this->fillPast($feed, 1, 'more');
+        $this->import($feed, $calendar);
+        $this->assertSame(['past-oldest@example.test', 'past-next@example.test'], $remaining());
+
+        $this->fillPast($feed, 1, 'most');
+        $this->import($feed, $calendar);
+        $this->assertSame(['past-next@example.test'], $remaining());
+    }
+
+    public function test_a_checkout_today_in_the_property_timezone_is_old(): void
+    {
+        // Already 11 January there.
+        $feed = $this->feed('Pacific/Auckland');
+        $this->fillPast($feed, 10000);
+        $this->booking($feed, 'today@example.test', '2027-01-08', '2027-01-11');
+
+        $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
+
+        $this->assertSame(10001, $feed->bookings()->count());
+    }
+
+    public function test_keeps_old_bookings_that_the_calendar_still_lists(): void
+    {
+        $feed = $this->feed();
+        $cancelled = $this->booking($feed, 'cancelled@example.test', '2025-01-01', '2025-01-03');
+        $skipped = $this->booking($feed, 'skipped@example.test', '2025-01-01', '2025-01-03', now()->subDay());
+        $this->fillPast($feed, 10000);
+
+        $this->import($feed, self::calendar(
+            self::vevent('UID:cancelled@example.test', 'STATUS:CANCELLED'),
+            self::stay('skipped@example.test', '20270230', '20270302'),
+        ));
+
+        $this->assertModelExists($cancelled);
+        $this->assertModelExists($skipped);
+        $this->assertSame(10000, $feed->bookings()->count());
+    }
+
+    public function test_keeps_both_sides_of_open_conflicts_and_removes_resolved_ones_with_their_booking(): void
+    {
+        $feed = $this->feed();
+        $other = Feed::factory()->create(['property_id' => $feed->property_id]);
+        // The other feed's booking is stored first here, so the feed's is `booking_b_id`.
+        $otherFirst = $this->booking($other, 'x@example.test', '2025-01-01', '2025-01-03');
+        $sideB = $this->booking($feed, 'side-b@example.test', '2025-01-01', '2025-01-04', now()->subDay());
+        $sideA = $this->booking($feed, 'side-a@example.test', '2025-01-01', '2025-01-05', now()->subDay());
+        $resolvedOnly = $this->booking($feed, 'resolved@example.test', '2025-01-01', '2025-01-06', now()->subDay());
+        $otherLast = $this->booking($other, 'y@example.test', '2025-01-01', '2025-01-03');
+        Conflict::factory()->create(['booking_a_id' => $otherFirst->id, 'booking_b_id' => $sideB->id]);
+        Conflict::factory()->create(['booking_a_id' => $sideA->id, 'booking_b_id' => $otherLast->id]);
+        $resolved = Conflict::factory()->create([
+            'booking_a_id' => $resolvedOnly->id,
+            'booking_b_id' => $otherLast->id,
+            'resolved_at' => now(),
+        ]);
+        $this->fillPast($feed, 10000);
+        $before = DB::table('conflicts')->where('id', '!=', $resolved->id)->orderBy('id')->get()->all();
+
+        $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
+
+        $this->assertCount(2, $before);
+        $this->assertEquals($before, DB::table('conflicts')->orderBy('id')->get()->all());
+        $this->assertModelExists($sideA);
+        $this->assertModelExists($sideB);
+        $this->assertModelMissing($resolvedOnly);
+        $this->assertModelExists($otherLast);
+        $this->assertSame(10000 + 1, $feed->bookings()->count());
+    }
+
+    public function test_a_backlog_is_removed_over_several_imports_and_then_nothing_changes(): void
+    {
+        $feed = $this->feed();
+        $this->fillPast($feed, 16000);
+        $contents = self::calendar(self::stay('new@example.test', '20270401', '20270402'));
+
+        $this->import($feed, $contents);
+        $this->assertSame(11000 + 1, $feed->bookings()->count());
+
+        $this->import($feed, $contents);
+        $this->assertSame(10000 + 1, $feed->bookings()->count());
+        $before = $this->rows();
+
+        $this->import($feed, $contents);
+        $this->assertSame($before, $this->rows());
+    }
+
+    #[DataProvider('conflictsBeforeTheLargeBooking')]
+    public function test_one_run_removes_at_most_20000_conflicts_and_does_not_skip_ahead(int $before): void
+    {
+        $feed = $this->feed();
+        $other = Feed::factory()->create(['property_id' => $feed->property_id]);
+        $first = $this->booking($feed, 'first@example.test', '2025-01-01', '2025-01-02', now()->subDay());
+        $large = $this->booking($feed, 'large@example.test', '2025-01-01', '2025-01-03', now()->subDay());
+        $after = $this->booking($feed, 'after@example.test', '2025-01-01', '2025-01-04', now()->subDay());
+        $this->fill($other, 20001);
+        $partners = $other->bookings()->orderBy('id')->pluck('id')->all();
+        $this->resolvedConflicts($first, array_slice($partners, 0, $before));
+        // More than the run has left.
+        $this->resolvedConflicts($large, array_slice($partners, 0, 20001));
+        $this->fillPast($feed, 10000);
+        $contents = self::calendar(self::stay('new@example.test', '20270401', '20270402'));
+
+        $this->import($feed, $contents);
+
+        $this->assertModelMissing($first);
+        $this->assertModelExists($large);
+        $this->assertModelExists($after);
+        // 20,000 were deleted: those of the first booking, and then some of the large one's.
+        $this->assertSame($before + 1, Conflict::count());
+
+        $this->import($feed, $contents);
+
+        $this->assertModelMissing($large);
+        $this->assertModelMissing($after);
+        $this->assertSame(0, Conflict::count());
+        $this->assertSame(10000 + 1, $feed->bookings()->count());
+        $this->assertSame(20001, $other->bookings()->count());
+    }
+
+    /**
+     * @return array<string, array{int}>
+     */
+    public static function conflictsBeforeTheLargeBooking(): array
+    {
+        return [
+            'some' => [5],
+            // The first booking then has no conflicts, so the large one is the first to have any.
+            'none' => [0],
+        ];
+    }
+
+    #[DataProvider('sidesOfTheLargeBooking')]
+    public function test_the_20000_limit_counts_both_sides_of_a_conflict(int $higher, int $lower): void
+    {
+        $feed = $this->feed();
+        $other = Feed::factory()->create(['property_id' => $feed->property_id]);
+        // Stored before the booking, so it is `booking_b_id` of these conflicts.
+        $this->fill($other, $lower, prefix: 'lower');
+        $large = $this->booking($feed, 'large@example.test', '2025-01-01', '2025-01-03', now()->subDay());
+        $this->fill($other, $higher, prefix: 'higher');
+        $partners = fn (string $prefix): array => $other->bookings()->where('uid', 'like', "{$prefix}-%")
+            ->pluck('id')->all();
+        $this->resolvedConflicts($large, $partners('higher'));
+        $this->resolvedConflicts($large, $partners('lower'));
+        $this->fillPast($feed, 10000);
+
+        $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
+
+        $this->assertModelExists($large);
+        $this->assertSame(1, Conflict::count());
+    }
+
+    /**
+     * @return array<string, array{int, int}> partners with a higher ID, and with a lower one
+     */
+    public static function sidesOfTheLargeBooking(): array
+    {
+        return [
+            'only as booking b' => [0, 20001],
+            // Neither side is over the limit by itself.
+            'as both' => [10000, 10001],
+        ];
+    }
+
+    public function test_removes_the_lower_id_first_when_checkouts_are_equal(): void
+    {
+        $feed = $this->feed();
+        // The UIDs sort the other way round, as the index on them would return the rows.
+        $first = $this->booking($feed, 'z@example.test', '2025-01-01', '2025-01-03');
+        $second = $this->booking($feed, 'a@example.test', '2025-01-01', '2025-01-03');
+        $this->fillPast($feed, 9999);
+
+        $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
+
+        $this->assertModelMissing($first);
+        $this->assertModelExists($second);
+    }
+
+    public function test_a_feed_removed_after_the_import_is_not_an_error(): void
+    {
+        Log::spy();
+        $feed = $this->feed();
+        $this->fillPast($feed, 10001);
+
+        app(FeedImporter::class)->import(
+            $feed,
+            self::calendar(self::stay('new@example.test', '20270401', '20270402')),
+            fn () => DB::table('feeds')->where('id', $feed->id)->delete(),
+        );
+
+        Log::shouldNotHaveReceived('warning');
+    }
+
+    public function test_a_locked_property_is_logged_as_information(): void
+    {
+        Log::spy();
+        $feed = $this->feed();
+        $this->fillPast($feed, 10001);
+        $this->failThePropertyLock(3572);
+
+        $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
+
+        $this->assertSame(10002, $feed->bookings()->count());
+        Log::shouldHaveReceived('info')->once()->with(
+            'Old bookings were not removed: the property is locked.',
+            ['feed_id' => $feed->id],
+        );
+        Log::shouldNotHaveReceived('warning');
+    }
+
+    public function test_another_database_failure_is_a_warning_with_its_codes_only(): void
+    {
+        Log::spy();
+        $feed = $this->feed();
+        $this->fillPast($feed, 10001);
+        $this->failThePropertyLock(1205);
+
+        $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
+
+        Log::shouldHaveReceived('warning')->once()->withArgs(
+            fn (string $message, array $context): bool => $message === 'Old bookings were not removed.'
+                && $context['sqlstate'] === 'HY000'
+                && $context['driver_code'] === 1205
+                && ! str_contains($message.json_encode($context), 'secret-marker'),
+        );
+        Log::shouldNotHaveReceived('info');
+    }
+
+    public function test_a_failing_prune_keeps_the_import_and_logs_nothing_secret(): void
+    {
+        Queue::fake();
+        Log::spy();
+        $feed = $this->feed();
+        $this->fillPast($feed, 10001);
+        Http::preventStrayRequests();
+        Http::fake([
+            $feed->url => Http::response(self::calendar(
+                self::stay('secret-marker@example.test', '20270401', '20270402'),
+            )),
+        ]);
+        DB::beforeExecuting(function (string $query): void {
+            if (str_starts_with($query, 'delete') && str_contains($query, 'bookings')) {
+                throw new RuntimeException('secret-marker');
+            }
+        });
+
+        $this->artisan('feed:sync')->assertSuccessful();
+
+        $this->assertSame(10002, $feed->bookings()->count());
+        $this->assertNotNull($feed->fresh()->last_synced_at);
+        $this->assertNull($feed->fresh()->last_error);
+        Queue::assertPushed(DetectConflicts::class, 1);
+        Log::shouldHaveReceived('warning')->once()->withArgs(
+            fn (string $message, array $context): bool => $message === 'Old bookings were not removed.'
+                && array_keys($context) === ['feed_id', 'exception', 'sqlstate', 'driver_code', 'file', 'line']
+                && $context['sqlstate'] === null
+                && $context['feed_id'] === $feed->id
+                && ! str_contains(json_encode($context), 'secret-marker'),
+        );
+    }
+
+    #[DataProvider('calendarsThatProveNothing')]
+    public function test_a_calendar_without_a_usable_id_removes_nothing(string $contents): void
+    {
+        $feed = $this->feed();
+        $this->fillPast($feed, 10001);
+
+        $this->import($feed, $contents);
+
+        $this->assertSame(10001, $feed->bookings()->count());
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function calendarsThatProveNothing(): array
+    {
+        return [
+            'empty' => [self::calendar()],
+            'only events without an ID' => [self::calendar(self::vevent('DTSTART;VALUE=DATE:20270120'))],
+            'only IDs over 512 bytes' => [
+                self::calendar(self::stay(str_repeat('a', 513), '20270120', '20270122')),
+            ],
+            'long IDs and no ID' => [self::calendar(
+                self::stay(str_repeat('a', 513), '20270120', '20270122'),
+                self::vevent('DTSTART;VALUE=DATE:20270120'),
+            )],
+        ];
+    }
+
+    public function test_an_event_without_an_id_beside_others_does_not_stop_removal(): void
+    {
+        $feed = $this->feed();
+        $other = $this->feed();
+        $this->fillPast($feed, 10001);
+        $this->fillPast($other, 10001);
+
+        $this->import($feed, self::calendar(
+            self::vevent('DTSTART;VALUE=DATE:20270120'),
+            self::stay('new@example.test', '20270401', '20270402'),
+        ));
+
+        $this->assertSame(10000 + 1, $feed->bookings()->count());
+        $this->assertSame(10001, $other->bookings()->count());
+    }
+
+    public function test_a_rejected_import_removes_nothing(): void
+    {
+        $feed = $this->feed();
+        $this->fillPast($feed, 10001);
+
+        try {
+            $this->import($feed, "BEGIN:VCALENDAR\n");
+            $this->fail('The feed was accepted.');
+        } catch (FeedImportException) {
+            $this->assertSame(10001, $feed->bookings()->count());
+        }
+    }
+
+    #[DataProvider('changesAfterTheImport')]
+    public function test_a_run_that_is_no_longer_current_removes_nothing(string $column, ?string $value): void
+    {
+        $feed = $this->feed();
+        $this->fillPast($feed, 10001);
+
+        app(FeedImporter::class)->import(
+            $feed,
+            self::calendar(self::stay('new@example.test', '20270401', '20270402')),
+            fn () => DB::table('feeds')->where('id', $feed->id)->update([$column => $value]),
+        );
+
+        $this->assertSame(10002, $feed->bookings()->count());
+    }
+
+    /**
+     * @return array<string, array{string, ?string}>
+     */
+    public static function changesAfterTheImport(): array
+    {
+        return [
+            'the link was replaced' => ['url_hash', str_repeat('0', 64)],
+            'a newer import ran' => ['last_synced_at', '2027-01-10 12:00:01'],
+            'the link was replaced and not synced yet' => ['last_synced_at', null],
+        ];
+    }
+
+    public function test_only_the_clean_up_locks_the_property_and_does_so_first(): void
+    {
+        $feed = $this->feed();
+        $transactions = [];
+        Event::listen(function (TransactionBeginning $event) use (&$transactions): void {
+            $transactions[] = [];
+        });
+        DB::listen(function (QueryExecuted $query) use (&$transactions): void {
+            if ($transactions !== []) {
+                $transactions[array_key_last($transactions)][] = $query->sql;
+            }
+        });
+
+        $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
+
+        $this->assertCount(2, $transactions);
+        [$import, $cleanUp] = $transactions;
+        $isMysql = DB::getDriverName() === 'mysql';
+        $this->assertSame([], preg_grep('/from .properties./', $import));
+        $this->assertMatchesRegularExpression('/from .properties./', $cleanUp[0]);
+        $this->assertSame($isMysql, str_ends_with($cleanUp[0], 'for update nowait'));
+        $this->assertMatchesRegularExpression('/from .feeds./', $cleanUp[1]);
+        $this->assertSame($isMysql, str_ends_with($cleanUp[1], 'for update'));
+    }
+
     private function feed(string $timezone = 'Europe/Athens'): Feed
     {
         return Feed::factory()->for(Property::factory()->state(['timezone' => $timezone]))->create();
@@ -551,6 +1010,49 @@ class FeedImportTest extends TestCase
         foreach (array_chunk($rows, 500) as $chunk) {
             Booking::query()->insert($chunk);
         }
+    }
+
+    private function fillPast(Feed $feed, int $count, string $prefix = 'past'): void
+    {
+        $this->fill($feed, $count, '2026-01-01', '2026-01-02', prefix: $prefix);
+    }
+
+    /**
+     * The lower ID of each pair is `booking_a_id`, as detection stores it.
+     *
+     * @param  list<int>  $partnerIds
+     */
+    private function resolvedConflicts(Booking $booking, array $partnerIds): void
+    {
+        $rows = array_map(fn (int $partnerId): array => [
+            'booking_a_id' => min($booking->id, $partnerId),
+            'booking_b_id' => max($booking->id, $partnerId),
+            'resolved_at' => '2027-01-01 00:00:00',
+        ], $partnerIds);
+
+        foreach (array_chunk($rows, 500) as $chunk) {
+            Conflict::query()->insert($chunk);
+        }
+    }
+
+    /**
+     * Fails the clean-up's first query as MySQL would. SQLite has no row locks of its own.
+     */
+    private function failThePropertyLock(int $driverCode): void
+    {
+        $transactions = 0;
+        Event::listen(function (TransactionBeginning $event) use (&$transactions): void {
+            $transactions++;
+        });
+        DB::beforeExecuting(function (string $query) use (&$transactions, $driverCode): void {
+            // The second transaction is the clean-up's.
+            if ($transactions === 2 && preg_match('/from .properties./', $query)) {
+                $exception = new PDOException('secret-marker');
+                $exception->errorInfo = ['HY000', $driverCode, 'secret-marker'];
+
+                throw $exception;
+            }
+        });
     }
 
     private function upcoming(Feed $feed): int
