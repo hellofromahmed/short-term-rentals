@@ -145,7 +145,7 @@ Use only fake addresses locally. No command prints an address back, so if you mi
 - A new conflict first waits 30 minutes, so that the other calendar is read again and a false alarm can disappear. This does not cover how long another booking site takes to refresh its own calendar, which can be hours.
 - To change the wait, set `CONFLICT_NOTIFY_AFTER_MINUTES` in `.env` and run `vendor/bin/sail restart queue scheduler`. Keep it longer than `FEED_SYNC_INTERVAL`.
 - An email lists the 50 earliest conflicts and summarises the rest per pair of calendars. A calendar's number is its feed ID in `feed:list`.
-- A conflict is emailed once, and again if it goes away and comes back. An email **may arrive more than once**, for example when the worker dies just after sending it.
+- A conflict is emailed once, and again if it goes away and comes back, unless it [counts as one you already know](#calendars-that-change-their-event-ids). An email **may arrive more than once**, for example when the worker dies just after sending it.
 - A new address is told about all open conflicts, and about paused checks. While a property has no address, they wait.
 - If the mail server is down or refuses the address, the conflicts stay unsent. A job makes 3 attempts, waiting 1 minute and then 5; after that the property is left for an hour. So after a mail outage or wrong mail settings are fixed, emails can take up to an hour.
 - A property has at most 1,000 open conflicts. An email that lists conflicts for a property at that number says there may be more.
@@ -164,11 +164,11 @@ A send cut off by the worker's time limit uses up the hour, because the email ma
 
 **Do not configure a real mail provider, or release the app, until the app requires TLS and certificate checks for a mail server that is not local** ([#38](https://github.com/hellofromahmed/short-term-rentals/issues/38)).
 
-#### Check a feed before you rely on it
+#### Calendars that change their event IDs
 
-Some calendars give their events new IDs on every download. Each sync then replaces the bookings, so a conflict is never old enough to be emailed: **you are not told about that double booking**. To check a feed, run `feed:sync` with its ID twice. On an unchanged calendar the second run reports `0 created` and `0 cancelled`. A calendar that changes its IDs less often can pass this check.
+Some calendars give their events new IDs on every download, so each sync replaces the bookings. A new double booking counts as one that is still open if it has the same two calendars and the same dates in each. It keeps that one's waiting time, and is not emailed again if that one was. Other dates or another calendar make it new.
 
-Setting `CONFLICT_NOTIFY_AFTER_MINUTES=0` sends those conflicts, but then the same ones are emailed again and again, up to once an hour. A `FEED_SYNC_INTERVAL` as long as the wait can do the same, and also sends conflicts before both calendars were read again.
+**So you can miss a new booking.** If a guest cancels and another books exactly the same dates, you get no new email unless a sync cancelled the old booking, and conflicts were checked, before the new one appeared. That can take weeks, for example while the calendar is empty, holds an event without a usable ID or fails to sync. A second booking with the same dates, added while the first double booking is open, also counts as already emailed.
 
 ### Managing feeds
 
