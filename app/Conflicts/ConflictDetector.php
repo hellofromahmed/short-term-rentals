@@ -17,6 +17,10 @@ use stdClass;
  * Makes the open conflicts of one property match its stored bookings. It works from what is stored,
  * not from what changed, so running it twice changes nothing.
  *
+ * A feed can give an event a new ID, which cancels its booking and creates another. A new conflict
+ * that reads like one still open at the start of the run, with the same two feeds and the same
+ * dates for each, therefore takes over that one's `notified_at` and `updated_at`.
+ *
  * Two bookings conflict when both are active (not cancelled, ending after today in the property
  * timezone), they come from different feeds, their nights overlap and their dates are not the same.
  *
@@ -64,17 +68,20 @@ class ConflictDetector
 
         $overLimit = $this->isOverBookingLimit($property);
         $this->recordPause($property, $overLimit);
+        // As they are before this run resolves any.
+        $stored = $this->openConflicts($property);
 
         if ($overLimit) {
             // Only the bookings in open conflicts. Judging them against part of the property's
             // bookings would resolve conflicts that still hold.
-            $this->resolveFalseConflicts($property, $this->bookingsInOpenConflicts($property)->keyBy('id'));
+            $this->resolveFalseConflicts($stored, $this->bookingsInOpenConflicts($property, $stored)->keyBy('id'));
 
             return 'A property has too many upcoming bookings to search for conflicts.';
         }
 
         $bookings = $this->activeBookings($property);
-        $open = $this->resolveFalseConflicts($property, $bookings->keyBy('id'));
+        $active = $bookings->keyBy('id');
+        $open = $this->resolveFalseConflicts($stored, $active);
 
         $budget = self::MAX_OPEN_CONFLICTS - count($open);
         $pairs = [];
@@ -91,20 +98,97 @@ class ConflictDetector
                 break;
             }
 
-            $pairs[] = [
+            $pairs[] = [$aId, $bId];
+        }
+
+        $this->record($pairs, $stored, $active);
+
+        return $capped ? 'A property has too many conflicts to record them all.' : null;
+    }
+
+    /**
+     * Inserts new pairs and re-opens resolved ones, without reading the resolved rows.
+     *
+     * @param  list<array{int, int}>  $pairs  booking IDs, the lower one first
+     * @param  Collection<int, stdClass>  $stored  the conflicts open at the start of the run
+     * @param  Collection<int, stdClass>  $active  keyed by booking ID
+     */
+    private function record(array $pairs, Collection $stored, Collection $active): void
+    {
+        if ($pairs === []) {
+            return;
+        }
+
+        $earlier = $this->bySignature($stored, $active);
+        $now = now();
+        $rows = [];
+
+        foreach ($pairs as [$aId, $bId]) {
+            $replaced = $earlier[self::signature($active[$aId], $active[$bId])] ?? null;
+
+            $rows[] = [
                 'booking_a_id' => $aId,
                 'booking_b_id' => $bId,
-                'notified_at' => null,
+                'notified_at' => $replaced?->notified_at,
                 'resolved_at' => null,
+                'updated_at' => $replaced->updated_at ?? $now,
             ];
         }
 
-        // Inserts new pairs and re-opens resolved ones, without reading the resolved rows.
-        foreach (array_chunk($pairs, self::CHUNK_SIZE) as $chunk) {
+        foreach (array_chunk($rows, self::CHUNK_SIZE) as $chunk) {
             Conflict::query()->upsert($chunk, ['booking_a_id', 'booking_b_id'], ['notified_at', 'resolved_at']);
         }
+    }
 
-        return $capped ? 'A property has too many conflicts to record them all.' : null;
+    /**
+     * One conflict for each signature: an emailed one if there is one, otherwise the oldest.
+     *
+     * @param  Collection<int, stdClass>  $conflicts
+     * @param  Collection<int, stdClass>  $active  keyed by booking ID
+     * @return array<string, stdClass> conflict rows keyed by signature
+     */
+    private function bySignature(Collection $conflicts, Collection $active): array
+    {
+        // Their bookings are often cancelled by now, so not all of them are active.
+        $missing = $conflicts->pluck('booking_a_id')
+            ->merge($conflicts->pluck('booking_b_id'))
+            ->unique()
+            ->reject(fn (int $id): bool => $active->has($id));
+
+        $bookings = $active->union(
+            Booking::query()
+                ->whereKey($missing->values()->all())
+                ->toBase()
+                ->get(['id', 'feed_id', 'starts_on', 'ends_on'])
+                ->keyBy('id'),
+        );
+
+        $ordered = $conflicts->sortBy(
+            fn (stdClass $conflict): array => [$conflict->notified_at === null, $conflict->updated_at],
+        );
+        $bySignature = [];
+
+        foreach ($ordered as $conflict) {
+            $signature = self::signature($bookings[$conflict->booking_a_id], $bookings[$conflict->booking_b_id]);
+            $bySignature[$signature] ??= $conflict;
+        }
+
+        return $bySignature;
+    }
+
+    /**
+     * What the email says about a pair. Sorted, because new bookings can swap which one has the
+     * lower ID.
+     */
+    private static function signature(stdClass $a, stdClass $b): string
+    {
+        $stays = [
+            "{$a->feed_id} {$a->starts_on} {$a->ends_on}",
+            "{$b->feed_id} {$b->starts_on} {$b->ends_on}",
+        ];
+        sort($stays);
+
+        return implode('|', $stays);
     }
 
     /**
@@ -160,11 +244,12 @@ class ConflictDetector
     /**
      * The active bookings named by open conflicts, so at most twice the conflict cap.
      *
+     * @param  Collection<int, stdClass>  $conflicts
      * @return Collection<int, stdClass>
      */
-    private function bookingsInOpenConflicts(Property $property): Collection
+    private function bookingsInOpenConflicts(Property $property, Collection $conflicts): Collection
     {
-        $ids = $this->openConflicts($property)
+        $ids = $conflicts
             ->flatMap(fn (stdClass $conflict): array => [$conflict->booking_a_id, $conflict->booking_b_id])
             ->unique();
 
@@ -183,19 +268,18 @@ class ConflictDetector
             ->whereNull('resolved_at')
             ->whereIn('booking_a_id', $property->bookings()->select('bookings.id'))
             ->toBase()
-            ->get(['id', 'booking_a_id', 'booking_b_id']);
+            ->get(['id', 'booking_a_id', 'booking_b_id', 'notified_at', 'updated_at']);
     }
 
     /**
      * Resolves every open conflict that no longer holds. The cap never limits this.
      *
+     * @param  Collection<int, stdClass>  $rows  the open conflicts
      * @param  Collection<int, stdClass>  $active  keyed by booking ID
      * @return array<string, true> the pairs that stay open, keyed as `a:b`
      */
-    private function resolveFalseConflicts(Property $property, Collection $active): array
+    private function resolveFalseConflicts(Collection $rows, Collection $active): array
     {
-        $rows = $this->openConflicts($property);
-
         $open = [];
         $resolved = [];
 

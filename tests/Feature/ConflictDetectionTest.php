@@ -231,6 +231,226 @@ class ConflictDetectionTest extends TestCase
         $this->assertSame(now()->toDateTimeString(), $reopened->updated_at?->toDateTimeString());
     }
 
+    public function test_a_recreated_conflict_keeps_the_age_of_the_one_it_replaces(): void
+    {
+        $booking = $this->booking($this->first, '2027-02-01', '2027-02-05');
+        $this->booking($this->second, '2027-02-03', '2027-02-08');
+        $this->detect();
+        $old = Conflict::query()->sole();
+        $this->travel(1)->hours();
+
+        $this->replace($booking);
+        $this->detect();
+
+        $new = $this->openConflict();
+        $this->assertNotSame($old->id, $new->id);
+        $this->assertNull($new->notified_at);
+        $this->assertEquals($old->updated_at, $new->updated_at);
+        $this->assertSame(now()->toDateTimeString(), $old->fresh()->resolved_at?->toDateTimeString());
+    }
+
+    public function test_a_recreated_conflict_already_emailed_stays_emailed(): void
+    {
+        $a = $this->booking($this->first, '2027-02-01', '2027-02-05');
+        $b = $this->booking($this->second, '2027-02-03', '2027-02-08');
+        $this->detect();
+        $old = Conflict::query()->sole();
+        $this->travel(1)->hours();
+        $old->update(['notified_at' => now()]);
+        $this->travel(1)->hours();
+
+        $this->replace($a);
+        $this->replace($b);
+        $this->detect();
+        $this->detect();
+
+        $new = $this->openConflict();
+        $this->assertEquals($old->notified_at, $new->notified_at);
+        $this->assertEquals($old->updated_at, $new->updated_at);
+        $this->assertNotNull($old->fresh()->resolved_at);
+    }
+
+    public function test_matches_a_recreated_conflict_whose_calendars_swap_the_lower_id(): void
+    {
+        $a = $this->booking($this->first, '2027-02-01', '2027-02-05');
+        $b = $this->booking($this->second, '2027-02-03', '2027-02-08');
+        $this->detect();
+        Conflict::query()->sole()->update(['notified_at' => now()]);
+        $this->travel(1)->hours();
+
+        $this->replace($a);
+        $this->detect();
+
+        $new = $this->openConflict();
+        // The first calendar's booking had the lower ID, and now has the higher one.
+        $this->assertSame($b->id, $new->booking_a_id);
+        $this->assertSame('2027-01-10 12:00:00', $new->notified_at?->toDateTimeString());
+    }
+
+    public function test_carries_over_again_when_the_calendars_change_ids_one_at_a_time(): void
+    {
+        $a = $this->booking($this->first, '2027-02-01', '2027-02-05');
+        $b = $this->booking($this->second, '2027-02-03', '2027-02-08');
+        $this->detect();
+        Conflict::query()->sole()->update(['notified_at' => now()]);
+
+        foreach ([$a, $b] as $booking) {
+            $this->travel(1)->hours();
+            $this->replace($booking);
+            $this->detect();
+        }
+
+        $this->assertDatabaseCount('conflicts', 3);
+        $new = $this->openConflict();
+        $this->assertSame('2027-01-10 12:00:00', $new->notified_at?->toDateTimeString());
+        $this->assertSame('2027-01-10 12:00:00', $new->updated_at?->toDateTimeString());
+    }
+
+    public function test_carries_over_to_a_reopened_pair_when_ids_alternate(): void
+    {
+        $x = $this->booking($this->first, '2027-02-01', '2027-02-05');
+        $this->booking($this->second, '2027-02-03', '2027-02-08');
+        $this->detect();
+        $original = Conflict::query()->sole();
+        $original->update(['notified_at' => now()]);
+        $this->travel(1)->hours();
+        $y = $this->replace($x);
+        $this->detect();
+        $this->travel(1)->hours();
+
+        $y->update(['cancelled_at' => now()]);
+        $x->update(['cancelled_at' => null]);
+        $this->detect();
+
+        $new = $this->openConflict();
+        $this->assertSame($original->id, $new->id);
+        $this->assertSame('2027-01-10 12:00:00', $new->notified_at?->toDateTimeString());
+        $this->assertSame('2027-01-10 12:00:00', $new->updated_at?->toDateTimeString());
+    }
+
+    #[DataProvider('differentStays')]
+    public function test_a_replacement_with_another_start_end_or_calendar_is_a_new_conflict(
+        string $startsOn,
+        string $endsOn,
+        bool $otherFeed,
+    ): void {
+        $booking = $this->booking($this->first, '2027-02-01', '2027-02-05');
+        $this->booking($this->second, '2027-02-03', '2027-02-08');
+        $this->detect();
+        Conflict::query()->sole()->update(['notified_at' => now()]);
+        $this->travel(1)->hours();
+
+        $booking->update(['cancelled_at' => now()]);
+        $feed = $otherFeed ? Feed::factory()->for($this->property)->create() : $this->first;
+        $this->booking($feed, $startsOn, $endsOn);
+        $this->detect();
+
+        $new = $this->openConflict();
+        $this->assertNull($new->notified_at);
+        $this->assertSame(now()->toDateTimeString(), $new->updated_at?->toDateTimeString());
+    }
+
+    /**
+     * @return array<string, array{string, string, bool}>
+     */
+    public static function differentStays(): array
+    {
+        return [
+            'another start' => ['2027-02-02', '2027-02-05', false],
+            'another end' => ['2027-02-01', '2027-02-06', false],
+            'another calendar' => ['2027-02-01', '2027-02-05', true],
+        ];
+    }
+
+    public function test_identical_recreated_pairs_all_count_as_emailed_if_one_was(): void
+    {
+        $first = $this->booking($this->first, '2027-02-01', '2027-02-05');
+        $b = $this->booking($this->second, '2027-02-03', '2027-02-08');
+        // The unsent pair is the older one.
+        $this->detect();
+        $this->travel(1)->hours();
+        $second = $this->booking($this->first, '2027-02-01', '2027-02-05');
+        $this->detect();
+        $sent = Conflict::query()->latest('id')->firstOrFail();
+        $sent->update(['notified_at' => now()]);
+        $this->travel(1)->hours();
+
+        $this->replace($first);
+        $this->replace($second);
+        $this->replace($b);
+        $this->detect();
+
+        $new = Conflict::query()->whereNull('resolved_at')->get();
+        $this->assertCount(2, $new);
+
+        foreach ($new as $conflict) {
+            $this->assertEquals($sent->notified_at, $conflict->notified_at);
+            $this->assertEquals($sent->updated_at, $conflict->updated_at);
+        }
+    }
+
+    public function test_identical_unsent_pairs_take_the_oldest_age(): void
+    {
+        $first = $this->booking($this->first, '2027-02-01', '2027-02-05');
+        $b = $this->booking($this->second, '2027-02-03', '2027-02-08');
+        $this->detect();
+        $this->travel(1)->hours();
+        $second = $this->booking($this->first, '2027-02-01', '2027-02-05');
+        $this->detect();
+        $this->travel(1)->hours();
+
+        $this->replace($first);
+        $this->replace($second);
+        $this->replace($b);
+        $this->detect();
+
+        $new = Conflict::query()->whereNull('resolved_at')->get();
+        $this->assertCount(2, $new);
+
+        foreach ($new as $conflict) {
+            $this->assertNull($conflict->notified_at);
+            $this->assertSame('2027-01-10 12:00:00', $conflict->updated_at?->toDateTimeString());
+        }
+    }
+
+    public function test_a_duplicate_of_a_stay_still_listed_counts_as_emailed_too(): void
+    {
+        $this->booking($this->first, '2027-02-01', '2027-02-05');
+        $this->booking($this->second, '2027-02-03', '2027-02-08');
+        $this->detect();
+        Conflict::query()->sole()->update(['notified_at' => now()]);
+        $this->travel(1)->hours();
+
+        // Not cancelled, as after a sync of a calendar with an event without an ID.
+        $this->booking($this->first, '2027-02-01', '2027-02-05');
+        $this->detect();
+
+        $this->assertSame(
+            ['2027-01-10 12:00:00', '2027-01-10 12:00:00'],
+            Conflict::query()->whereNull('resolved_at')->get()
+                ->map(fn (Conflict $conflict): ?string => $conflict->notified_at?->toDateTimeString())
+                ->all(),
+        );
+    }
+
+    public function test_a_conflict_resolved_on_an_earlier_run_is_new_when_it_is_recreated(): void
+    {
+        $booking = $this->booking($this->first, '2027-02-01', '2027-02-05');
+        $this->booking($this->second, '2027-02-03', '2027-02-08');
+        $this->detect();
+        Conflict::query()->sole()->update(['notified_at' => now()]);
+        $booking->update(['cancelled_at' => now()]);
+        $this->detect();
+        $this->travel(1)->hours();
+
+        $this->booking($this->first, '2027-02-01', '2027-02-05');
+        $this->detect();
+
+        $new = $this->openConflict();
+        $this->assertNull($new->notified_at);
+        $this->assertSame(now()->toDateTimeString(), $new->updated_at?->toDateTimeString());
+    }
+
     public function test_keeps_notified_at_while_the_overlap_changes_but_remains(): void
     {
         $booking = $this->booking($this->first, '2027-02-01', '2027-02-05');
@@ -643,6 +863,22 @@ class ConflictDetectionTest extends TestCase
     private function detect(): void
     {
         app(ConflictDetector::class)->detect($this->property->id);
+    }
+
+    private function openConflict(): Conflict
+    {
+        return Conflict::query()->whereNull('resolved_at')->sole();
+    }
+
+    /**
+     * What an import does when an event's ID changes: the stored booking is cancelled and one with
+     * the same dates is created.
+     */
+    private function replace(Booking $booking): Booking
+    {
+        $booking->update(['cancelled_at' => now()]);
+
+        return $this->booking($booking->feed, $booking->starts_on->toDateString(), $booking->ends_on->toDateString());
     }
 
     private function sync(string $way): void

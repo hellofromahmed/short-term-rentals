@@ -31,6 +31,8 @@ use Throwable;
  *
  * A conflict is waiting once `updated_at` is old enough. For an unsent row that is when it was
  * opened or re-opened: the detector's `upsert` sets `updated_at` and leaves open pairs untouched.
+ * A pair that replaced one with the same feeds and dates takes over that one's `updated_at` and
+ * `notified_at` instead.
  */
 class ConflictNotifier
 {
@@ -258,8 +260,11 @@ class ConflictNotifier
 
     /**
      * Marks nothing if the address changed while the email was on its way, so the new one is still
-     * told. A pair re-opened in that time has a newer `updated_at` and stays unsent too, and so does
-     * a pause that began in that time.
+     * told. A pair re-opened in that time has a newer `updated_at` and stays unsent too, unless it
+     * took over an older one, and so does a pause that began in that time.
+     *
+     * A pair recreated in that time has a new row, which is not marked and so is sent once more.
+     * That needs detection to run during a send, so more than one worker.
      *
      * @param  list<int>  $ids
      */

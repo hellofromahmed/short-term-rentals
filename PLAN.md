@@ -34,7 +34,7 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 - A conflict is two bookings of one property, from different feeds, both not cancelled and ending after today (property timezone), whose nights overlap (`ends_on` is exclusive).
 - Identical start and end dates are not a conflict, because sites that import each other's calendars repeat stays. An exact-date double booking is therefore not reported.
 - Overlaps within one feed are ignored.
-- Each pair has one row, lower booking ID first. It is resolved when it no longer holds, and re-opened (to be emailed again) if it returns.
+- Each pair has one row, lower booking ID first. It is resolved when it no longer holds, and re-opened if it returns, to be emailed again unless the carry-over rule below applies.
 - A property has at most 1,000 open conflicts; further ones are recorded once some resolve.
 - A property with more than 10,000 upcoming bookings (not cancelled, ending after today) is not searched: no conflict is added or re-opened, and a warning is logged. Open conflicts that no longer hold are still resolved.
 
@@ -47,8 +47,10 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 - A property over the 10,000 upcoming booking limit is told once that new double bookings are not being checked, in the same email as waiting conflicts or alone, and it counts toward the hour. Going back under and over again, or a changed address, tells them again.
 - Delivery is at-least-once: a crash just after sending may repeat an email, but none is silently lost that way.
 - A property without an address gets no email, and its conflicts stay unsent. A changed address is told about all open conflicts.
-- A re-opened conflict is emailed again.
-- Known gap: a feed that changes its event IDs on every download recreates its conflicts each sync, so they never wait long enough and are never emailed.
+- A re-opened conflict is emailed again, unless the carry-over rule applies.
+- Carry-over: a feed can change its event IDs, which cancels a booking and creates another. A new or re-opened pair with the same two feeds and the same dates for each as a conflict open at the start of the detection run takes over its age and `notified_at` (an emailed one wins, otherwise the oldest). A conflict resolved on an earlier run is not carried over.
+- Accepted: a cancellation and a rebooking with the same dates are not emailed again unless a sync cancels the old booking and detection runs before the new one appears, which can take weeks (empty calendar, events without a usable ID, failing syncs, lost detection). A second identical pair counts as already emailed. So does an emailed booking that was moved and then given a new ID, although the new dates were never sent.
+- Accepted: at 1,000 open conflicts, and after a pause above the booking limit, a recreated conflict can be treated as new.
 - Do not configure a real mail provider or release until the app requires TLS and certificate checks for a mail server that is not local (#38).
 
 ## Import rules
