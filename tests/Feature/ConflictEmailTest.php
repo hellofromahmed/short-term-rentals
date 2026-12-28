@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Conflicts\ConflictDetector;
 use App\Conflicts\ConflictEmailException;
+use App\Conflicts\ConflictNotifier;
 use App\Jobs\SendConflictEmail;
 use App\Mail\ConflictsFound;
 use App\Models\Booking;
@@ -145,7 +146,7 @@ class ConflictEmailTest extends TestCase
     public function test_each_property_gets_its_own_email(): void
     {
         $this->conflict();
-        $other = Conflict::factory()->create();
+        $other = $this->conflictElsewhere();
         $other->bookingA->feed->property->update(['name' => 'Other place', 'email' => 'other@example.com']);
         $this->travel(31)->minutes();
 
@@ -179,7 +180,7 @@ class ConflictEmailTest extends TestCase
         $this->assertNotNull($old->fresh()->notified_at);
         $this->assertNull($young->fresh()->notified_at);
 
-        $this->travel(20)->minutes();
+        $this->travel(60)->minutes();
         $this->notify();
 
         Mail::assertSentCount(2);
@@ -193,8 +194,9 @@ class ConflictEmailTest extends TestCase
         $this->travel(31)->minutes();
 
         $this->notify();
-        // Marking bumps `updated_at`, so wait again: only `notified_at` may hold the row back.
-        $this->travel(31)->minutes();
+        // Marking bumps `updated_at`, so wait again, and past the hour: only `notified_at` may hold
+        // the row back.
+        $this->travel(61)->minutes();
         $this->notify();
         SendConflictEmail::dispatchSync($this->property->id);
 
@@ -327,6 +329,10 @@ class ConflictEmailTest extends TestCase
         Event::listen(function (MessageLogged $event) use (&$logged): void {
             $logged[] = $event;
         });
+        $attempts = 0;
+        Event::listen(MessageSending::class, function () use (&$attempts): void {
+            $attempts++;
+        });
 
         $this->notify();
 
@@ -351,7 +357,15 @@ class ConflictEmailTest extends TestCase
         $this->assertStringNotContainsString('host@example.com', $everything);
         $this->assertStringNotContainsString('check-in', $everything);
 
-        // The next run sends it once the server is back.
+        // Each failed attempt gave the hour back, and giving the job up holds the property.
+        $this->assertSame(3, $attempts);
+        $this->assertSame(now()->toDateTimeString(), $this->emailedAt());
+        $this->travel(59)->minutes();
+        $this->notify();
+        $this->assertDatabaseCount('jobs', 0);
+
+        // Sent an hour later, once the server is back.
+        $this->travel(1)->minutes();
         config(['mail.default' => 'array', 'queue.default' => 'sync']);
         $this->notify();
 
@@ -402,6 +416,7 @@ class ConflictEmailTest extends TestCase
             $logged[0]->message,
         );
         $this->assertSame(['property_id' => $this->property->id], $logged[0]->context);
+        $this->assertNull($this->emailedAt());
 
         // Sent once the mailer is changed.
         Event::forget(MessageSending::class);
@@ -527,6 +542,380 @@ class ConflictEmailTest extends TestCase
         $this->assertSame(5, $event->expiresAt);
     }
 
+    public function test_a_property_gets_no_second_email_for_an_hour(): void
+    {
+        $this->conflict();
+        $this->travel(31)->minutes();
+        $this->notify();
+        $this->assertSame(now()->toDateTimeString(), $this->emailedAt());
+        $second = $this->conflict(['2027-03-01', '2027-03-05'], ['2027-03-03', '2027-03-08']);
+        $third = $this->conflict(['2027-04-01', '2027-04-05'], ['2027-04-03', '2027-04-08']);
+
+        $this->travel(59)->minutes();
+        $this->artisan('conflict:notify')->expectsOutput('Properties to email: 0.')->assertSuccessful();
+        SendConflictEmail::dispatchSync($this->property->id);
+
+        $this->assertCount(1, $this->sent());
+        $this->assertNull($second->fresh()->notified_at);
+        $this->assertNull($third->fresh()->notified_at);
+
+        $this->travel(1)->minutes();
+        $this->notify();
+
+        $this->assertCount(2, $this->sent());
+        $this->assertSame(4, substr_count($this->sent()[1]->getTextBody(), ': check-in '));
+        $this->assertNotNull($second->fresh()->notified_at);
+        $this->assertNotNull($third->fresh()->notified_at);
+    }
+
+    public function test_one_property_s_hour_does_not_limit_another(): void
+    {
+        $this->property->forceFill(['conflicts_emailed_at' => now()->addMinutes(31)])->save();
+        $this->conflict();
+        $other = $this->conflictElsewhere();
+        $this->travel(31)->minutes();
+
+        $this->notify();
+
+        $this->assertCount(1, $this->sent());
+        $this->assertNotNull($other->fresh()->notified_at);
+    }
+
+    public function test_the_hour_is_taken_before_sending_so_a_second_run_sends_nothing(): void
+    {
+        $this->conflict();
+        $this->travel(31)->minutes();
+        $claimed = [];
+        Event::listen(MessageSending::class, function () use (&$claimed): void {
+            $claimed[] = $this->emailedAt();
+
+            // Stands in for a second worker. Once only, or a failure here would not end.
+            if (count($claimed) === 1) {
+                app(ConflictNotifier::class)->notify($this->property->id);
+            }
+        });
+
+        app(ConflictNotifier::class)->notify($this->property->id);
+
+        $this->assertSame([now()->toDateTimeString()], $claimed);
+        $this->assertCount(1, $this->sent());
+    }
+
+    public function test_a_send_that_throws_does_not_use_the_hour(): void
+    {
+        $conflict = $this->conflict();
+        $this->travel(31)->minutes();
+        $this->breakTheMailServer();
+
+        try {
+            app(ConflictNotifier::class)->notify($this->property->id);
+            $this->fail('The send should have thrown.');
+        } catch (RuntimeException) {
+            $this->assertNull($this->emailedAt());
+        }
+
+        config(['mail.default' => 'array']);
+        app(ConflictNotifier::class)->notify($this->property->id);
+
+        $this->assertCount(1, $this->sent());
+        $this->assertNotNull($conflict->fresh()->notified_at);
+    }
+
+    public function test_no_hour_is_taken_for_an_address_that_has_just_been_replaced(): void
+    {
+        $this->conflict();
+        $this->travel(31)->minutes();
+        // Replaced right after the property was read, before the hour is taken.
+        Property::retrieved(function (): void {
+            DB::table('properties')->where('id', $this->property->id)->update(['email' => 'new@example.com']);
+        });
+
+        app(ConflictNotifier::class)->notify($this->property->id);
+
+        $this->assertCount(0, $this->sent());
+        $this->assertNull($this->emailedAt());
+    }
+
+    public function test_a_failed_send_does_not_give_back_an_hour_taken_since(): void
+    {
+        $this->conflict();
+        $this->travel(31)->minutes();
+        Event::listen(MessageSending::class, function (): void {
+            $this->travel(1)->seconds();
+            $this->property->forceFill(['conflicts_emailed_at' => now()])->save();
+
+            throw new RuntimeException('The send failed.');
+        });
+
+        try {
+            app(ConflictNotifier::class)->notify($this->property->id);
+            $this->fail('The send should have thrown.');
+        } catch (RuntimeException) {
+            $this->assertSame(now()->toDateTimeString(), $this->emailedAt());
+        }
+    }
+
+    public function test_an_hour_that_nothing_gave_back_stays_taken(): void
+    {
+        // What a worker killed during a send leaves behind.
+        $conflict = $this->conflict();
+        $this->travel(31)->minutes();
+        $this->property->forceFill(['conflicts_emailed_at' => now()])->save();
+
+        $this->travel(59)->minutes();
+        SendConflictEmail::dispatchSync($this->property->id);
+
+        $this->assertCount(0, $this->sent());
+        $this->assertNull($conflict->fresh()->notified_at);
+
+        $this->travel(1)->minutes();
+        $this->notify();
+
+        $this->assertCount(1, $this->sent());
+    }
+
+    public function test_nothing_to_say_does_not_use_the_hour(): void
+    {
+        SendConflictEmail::dispatchSync($this->property->id);
+
+        $this->assertNull($this->emailedAt());
+    }
+
+    public function test_a_send_that_could_not_be_recorded_keeps_the_hour(): void
+    {
+        $conflict = $this->conflict();
+        $this->travel(31)->minutes();
+        $update = 'update '.DB::getQueryGrammar()->wrapTable('conflicts');
+        DB::beforeExecuting(function (string $query) use ($update): void {
+            if (str_starts_with($query, $update)) {
+                throw new RuntimeException('The database went away.');
+            }
+        });
+
+        try {
+            app(ConflictNotifier::class)->notify($this->property->id);
+            $this->fail('Recording the send should have thrown.');
+        } catch (RuntimeException) {
+            $this->assertSame(now()->toDateTimeString(), $this->emailedAt());
+        }
+
+        app(ConflictNotifier::class)->notify($this->property->id);
+
+        $this->assertCount(1, $this->sent());
+        $this->assertNull($conflict->fresh()->notified_at);
+    }
+
+    public function test_an_hour_that_cannot_be_written_leaks_neither_address_nor_content(): void
+    {
+        $this->conflict();
+        $this->travel(31)->minutes();
+        $this->breakTheMailServer();
+        config(['queue.default' => 'database']);
+        $logged = [];
+        Event::listen(function (MessageLogged $event) use (&$logged): void {
+            $logged[] = $event;
+        });
+        $update = 'update '.DB::getQueryGrammar()->wrapTable('properties');
+        $updates = 0;
+        DB::beforeExecuting(function (string $query) use ($update, &$updates): void {
+            // Two attempts take the hour and give it back; the third cannot, and nor can `failed()`.
+            if (str_starts_with($query, $update) && ++$updates >= 6) {
+                throw new RuntimeException('host@example.com check-in');
+            }
+        });
+
+        $this->notify();
+
+        foreach ([0, 60, 300] as $seconds) {
+            $this->travel($seconds)->seconds();
+            $this->artisan('queue:work', ['--once' => true, '--sleep' => 0])->assertSuccessful();
+        }
+
+        $this->assertSame(7, $updates);
+        $everything = var_export(DB::table('failed_jobs')->sole(), true);
+
+        foreach ($logged as $event) {
+            $context = $event->context;
+            $context['exception'] = (string) ($context['exception'] ?? '');
+            $everything .= $event->message.var_export($context, true);
+        }
+
+        $this->assertStringContainsString('Releasing the conflict email hour failed.', $everything);
+        $this->assertStringContainsString('Holding conflict emails for an hour failed.', $everything);
+        $this->assertStringNotContainsString('host@example.com', $everything);
+        $this->assertStringNotContainsString('check-in', $everything);
+    }
+
+    #[DataProvider('openConflictCounts')]
+    public function test_says_there_may_be_more_at_the_cap_on_open_conflicts(int $open, bool $says): void
+    {
+        $this->openConflicts($open);
+        // Neither may be counted: a resolved conflict, and one of another property.
+        $this->conflict()->update(['resolved_at' => now()]);
+        $this->conflictElsewhere();
+        $this->travel(31)->minutes();
+
+        SendConflictEmail::dispatchSync($this->property->id);
+
+        $body = $this->sent()[0]->getTextBody();
+        $this->assertSame($says, str_contains($body, 'There may be more double bookings that are not listed.'));
+    }
+
+    /**
+     * @return array<string, array{int, bool}>
+     */
+    public static function openConflictCounts(): array
+    {
+        return ['below the cap' => [999, false], 'at the cap' => [1000, true]];
+    }
+
+    public function test_says_once_that_new_double_bookings_are_not_checked(): void
+    {
+        $this->pauseChecks();
+
+        $this->notify();
+
+        $sent = $this->sent();
+        $this->assertCount(1, $sent);
+        $this->assertSame("Double bookings not checked: Ann's flat", $sent[0]->getSubject());
+        $this->assertSame(
+            "New double bookings at Ann's flat are not being checked, because it has more than 10,000 "
+            ."upcoming bookings.\nChecking starts again at the first calendar sync that finds 10,000 or fewer.",
+            trim(str_replace("\r\n", "\n", $sent[0]->getTextBody())),
+        );
+        $this->assertNotNull($this->property->fresh()->checks_paused_notified_at);
+        $this->assertSame(now()->toDateTimeString(), $this->emailedAt());
+
+        $this->travel(2)->hours();
+        $this->artisan('conflict:notify')->expectsOutput('Properties to email: 0.')->assertSuccessful();
+        SendConflictEmail::dispatchSync($this->property->id);
+
+        $this->assertCount(1, $this->sent());
+    }
+
+    public function test_the_notice_goes_in_the_same_email_as_waiting_conflicts(): void
+    {
+        $this->pauseChecks();
+        $this->conflict();
+        $this->travel(31)->minutes();
+
+        $this->notify();
+
+        $sent = $this->sent();
+        $this->assertCount(1, $sent);
+        $this->assertSame("Double booking: Ann's flat", $sent[0]->getSubject());
+        $body = str_replace("\r\n", "\n", $sent[0]->getTextBody());
+        $this->assertStringContainsString("These stays at Ann's flat overlap:\n", $body);
+        $this->assertStringContainsString(
+            "feed:list shows.\n\nNew double bookings at Ann's flat are not being checked",
+            $body,
+        );
+        $this->assertNotNull($this->property->fresh()->checks_paused_notified_at);
+    }
+
+    public function test_a_notice_alone_says_nothing_about_more_conflicts(): void
+    {
+        $this->openConflicts(1000);
+        Conflict::query()->update(['notified_at' => now()]);
+        $this->pauseChecks();
+
+        $this->notify();
+
+        $body = $this->sent()[0]->getTextBody();
+        $this->assertStringContainsString('are not being checked', $body);
+        $this->assertStringNotContainsString('may be more', $body);
+        $this->assertStringNotContainsString('overlap', $body);
+    }
+
+    public function test_no_notice_for_a_property_back_under_the_limit(): void
+    {
+        $this->property->forceFill(['checks_paused_at' => now()])->save();
+
+        $this->notify();
+
+        $this->assertCount(0, $this->sent());
+        $this->assertNull($this->emailedAt());
+        $this->assertNull($this->property->fresh()->checks_paused_notified_at);
+    }
+
+    public function test_the_notice_waits_for_the_hour(): void
+    {
+        $this->pauseChecks();
+        $this->property->forceFill(['conflicts_emailed_at' => now()])->save();
+
+        $this->travel(59)->minutes();
+        SendConflictEmail::dispatchSync($this->property->id);
+        $this->assertCount(0, $this->sent());
+
+        $this->travel(1)->minutes();
+        $this->notify();
+        $this->assertCount(1, $this->sent());
+    }
+
+    public function test_the_notice_waits_for_an_address(): void
+    {
+        $this->property->update(['email' => null]);
+        $this->pauseChecks();
+        $this->notify();
+        $this->assertCount(0, $this->sent());
+
+        $this->property->update(['email' => 'new@example.com']);
+        $this->notify();
+
+        $this->assertSame('new@example.com', $this->sent()[0]->getTo()[0]->getAddress());
+    }
+
+    public function test_a_notice_that_could_not_be_sent_stays_untold(): void
+    {
+        $this->pauseChecks();
+        $this->breakTheMailServer();
+
+        try {
+            app(ConflictNotifier::class)->notify($this->property->id);
+            $this->fail('The send should have thrown.');
+        } catch (RuntimeException) {
+            $this->assertNull($this->property->fresh()->checks_paused_notified_at);
+        }
+    }
+
+    #[DataProvider('changesWhileSending')]
+    public function test_a_notice_overtaken_while_sending_stays_untold(string $column): void
+    {
+        $this->pauseChecks();
+        Event::listen(MessageSending::class, function () use ($column): void {
+            $this->travel(1)->seconds();
+            $this->property->forceFill([
+                $column => $column === 'email' ? 'new@example.com' : now(),
+            ])->save();
+        });
+
+        $this->notify();
+
+        $this->assertCount(1, $this->sent());
+        $this->assertNull($this->property->fresh()->checks_paused_notified_at);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function changesWhileSending(): array
+    {
+        return ['the address changed' => ['email'], 'a new pause began' => ['checks_paused_at']];
+    }
+
+    public function test_a_name_adds_no_header_to_a_notice(): void
+    {
+        $this->property->update(['name' => "Flat\r\nBcc: other@example.com"]);
+        $this->pauseChecks();
+
+        $this->notify();
+
+        $email = $this->sent()[0];
+        $this->assertSame('Double bookings not checked: Flat Bcc: other@example.com', $email->getSubject());
+        $this->assertSame([], $email->getBcc());
+        $this->assertDoesNotMatchRegularExpression('/^Bcc:/mi', $email->toString());
+    }
+
     /**
      * A transport whose error quotes the recipient and the message, as an SMTP server's can.
      */
@@ -615,6 +1004,71 @@ class ConflictEmailTest extends TestCase
         }
 
         putenv($process === false ? $name : "{$name}={$process}");
+    }
+
+    /**
+     * A conflict of another property. Its dates are fixed, because the factory's follow the real
+     * clock and could have ended by the time this class travels to.
+     */
+    private function conflictElsewhere(): Conflict
+    {
+        $booking = Booking::factory()->create(['starts_on' => '2027-02-01', 'ends_on' => '2027-02-05']);
+
+        return Conflict::factory()->create(['booking_a_id' => $booking->id]);
+    }
+
+    private function emailedAt(): ?string
+    {
+        return DB::table('properties')->where('id', $this->property->id)->value('conflicts_emailed_at');
+    }
+
+    /**
+     * Puts the property over the upcoming booking limit and marks it, as detection does. The stays
+     * have the same dates in one feed, so none of them conflict.
+     */
+    private function pauseChecks(): void
+    {
+        $this->insertBookings(Feed::factory()->for($this->property)->create(), 10001);
+        $this->property->forceFill(['checks_paused_at' => now()])->save();
+    }
+
+    /**
+     * One long stay overlapping that many others, each pair recorded as a conflict.
+     */
+    private function openConflicts(int $count): void
+    {
+        $long = $this->booking($this->first, '2027-02-01', '2027-06-01');
+        $this->insertBookings($this->second, $count);
+
+        $rows = Booking::query()->where('feed_id', $this->second->id)->pluck('id')
+            ->map(fn (int $id): array => [
+                'booking_a_id' => $long->id,
+                'booking_b_id' => $id,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+        foreach ($rows->chunk(500) as $chunk) {
+            Conflict::query()->insert($chunk->all());
+        }
+    }
+
+    private function insertBookings(Feed $feed, int $count): void
+    {
+        $rows = [];
+
+        for ($index = 0; $index < $count; $index++) {
+            $rows[] = [
+                'feed_id' => $feed->id,
+                'uid' => "{$index}@example.test",
+                'starts_on' => '2027-03-01',
+                'ends_on' => '2027-03-02',
+            ];
+        }
+
+        foreach (array_chunk($rows, 500) as $chunk) {
+            Booking::query()->insert($chunk);
+        }
     }
 
     private function notify(): void

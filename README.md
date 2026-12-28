@@ -35,6 +35,8 @@ All services come back by themselves after Docker or the computer restarts. `ven
 
 The old `storage/logs/laravel.log` is left in place; delete it when you no longer need it. Feeds are then fetched without any command from you.
 
+After updating the code, also run `vendor/bin/sail artisan migrate` and `vendor/bin/sail restart queue scheduler`. Until new columns exist, `conflict:notify` fails.
+
 ### Turning on conflict emails in an existing checkout
 
 Do this in order, before you give any property an address:
@@ -139,23 +141,34 @@ vendor/bin/sail artisan property:email 1 host@example.com           # 1 is the p
 
 Use only fake addresses locally. No command prints an address back, so if you mistype one, run the command again. An address cannot be removed yet. Write `--email=host@example.com` with the `=`; a bare `--email` counts as leaving it out.
 
-- Every 5 minutes the scheduler runs `conflict:notify`, and the queue worker sends one email per property with all the conflicts that are waiting. Read it in the local inbox, http://localhost:8025.
+- Every 5 minutes the scheduler runs `conflict:notify`, and the queue worker sends one email per property with all the conflicts that are waiting, at most once an [hour](#one-email-an-hour). Read it in the local inbox, http://localhost:8025.
 - A new conflict first waits 30 minutes, so that the other calendar is read again and a false alarm can disappear. This does not cover how long another booking site takes to refresh its own calendar, which can be hours.
 - To change the wait, set `CONFLICT_NOTIFY_AFTER_MINUTES` in `.env` and run `vendor/bin/sail restart queue scheduler`. Keep it longer than `FEED_SYNC_INTERVAL`.
 - An email lists the 50 earliest conflicts and summarises the rest per pair of calendars. A calendar's number is its feed ID in `feed:list`.
 - A conflict is emailed once, and again if it goes away and comes back. An email **may arrive more than once**, for example when the worker dies just after sending it.
-- A new address is told about all open conflicts. While a property has no address, they wait.
-- If the mail server is down, the conflicts stay unsent and are tried again.
+- A new address is told about all open conflicts, and about paused checks. While a property has no address, they wait.
+- If the mail server is down or refuses the address, the conflicts stay unsent. A job makes 3 attempts, waiting 1 minute and then 5; after that the property is left for an hour. So after a mail outage or wrong mail settings are fixed, emails can take up to an hour.
+- A property has at most 1,000 open conflicts. An email that lists conflicts for a property at that number says there may be more.
+- A property with more than 10,000 upcoming bookings is not checked for new double bookings. Its host is told once, in the same email as any waiting conflicts or in one of its own, and again if the property drops to 10,000 or fewer and later goes over again.
 - With the `log` mailer, or any `failover` or `roundrobin` mailer, nothing is sent, whether `MAIL_MAILER` or `MAIL_URL` selects it: an address, a message or the SMTP username could end up in the log files. The conflicts stay unsent and the worker logs a warning. Use a single mailer, such as `smtp`.
 - `MAIL_URL` is optional and replaces the matching `MAIL_*` settings. Start it with `smtp://`, not `smtps://`, and use port 465 for implicit TLS. An empty `MAIL_URL` is ignored.
 
-There is no limit on emails per hour yet. **Do not configure a real mail provider, or release the app, until there is one** ([#33](https://github.com/hellofromahmed/short-term-rentals/issues/33)), and until the app requires TLS and certificate checks for a mail server that is not local ([#38](https://github.com/hellofromahmed/short-term-rentals/issues/38)).
+#### One email an hour
+
+After an email is sent without an error, the same address gets no other one for that property for 60 minutes. What is found in between goes in the next email, which the 5-minute schedule can put up to 65 minutes after the last. Two limits:
+
+- If the mail server takes an email and its reply is lost, the app sees a failed send and tries again, so up to 3 copies can arrive.
+- Giving a property a new address starts afresh, so it can be emailed at once.
+
+A send cut off by the worker's time limit uses up the hour, because the email may have gone out.
+
+**Do not configure a real mail provider, or release the app, until the app requires TLS and certificate checks for a mail server that is not local** ([#38](https://github.com/hellofromahmed/short-term-rentals/issues/38)).
 
 #### Check a feed before you rely on it
 
 Some calendars give their events new IDs on every download. Each sync then replaces the bookings, so a conflict is never old enough to be emailed: **you are not told about that double booking**. To check a feed, run `feed:sync` with its ID twice. On an unchanged calendar the second run reports `0 created` and `0 cancelled`. A calendar that changes its IDs less often can pass this check.
 
-Setting `CONFLICT_NOTIFY_AFTER_MINUTES=0` sends those conflicts, but then the same ones are emailed again and again. A `FEED_SYNC_INTERVAL` as long as the wait can do the same, and also sends conflicts before both calendars were read again.
+Setting `CONFLICT_NOTIFY_AFTER_MINUTES=0` sends those conflicts, but then the same ones are emailed again and again, up to once an hour. A `FEED_SYNC_INTERVAL` as long as the wait can do the same, and also sends conflicts before both calendars were read again.
 
 ### Managing feeds
 
@@ -217,7 +230,7 @@ Limits:
 - A download, redirects included, is given 20 seconds.
 - A feed larger than 1 MiB is refused.
 - A feed can hold up to 4,000 upcoming bookings (see [above](#a-feed-over-the-booking-limit)).
-- A property with more than 10,000 upcoming bookings is not searched for new overlaps. A warning is logged, and conflicts that no longer hold are still resolved.
+- A property with more than 10,000 upcoming bookings is not searched for new overlaps. A warning is logged, the host is emailed about it, and conflicts that no longer hold are still resolved.
 
 ## Checks
 

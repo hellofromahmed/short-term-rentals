@@ -88,6 +88,33 @@ class PropertyEmailTest extends TestCase
         $this->assertNotNull($conflict->fresh()->notified_at);
     }
 
+    #[DataProvider('addresses')]
+    public function test_only_a_new_address_clears_the_hour_and_the_told_notice(string $email, bool $cleared): void
+    {
+        $property = Property::factory()->create(['email' => 'old@example.com']);
+        $property->forceFill([
+            'conflicts_emailed_at' => now(),
+            'checks_paused_at' => now(),
+            'checks_paused_notified_at' => now(),
+        ])->save();
+
+        $this->artisan('property:email', ['property' => (string) $property->id, 'email' => $email])
+            ->assertSuccessful();
+
+        $property->refresh();
+        $this->assertSame($cleared, $property->conflicts_emailed_at === null);
+        $this->assertSame($cleared, $property->checks_paused_notified_at === null);
+        $this->assertNotNull($property->checks_paused_at);
+    }
+
+    /**
+     * @return array<string, array{string, bool}>
+     */
+    public static function addresses(): array
+    {
+        return ['a new one' => ['new@example.com', true], 'the same one' => ['old@example.com', false]];
+    }
+
     public function test_a_failed_write_changes_nothing_and_logs_no_address(): void
     {
         $property = Property::factory()->create(['email' => 'old@example.com']);

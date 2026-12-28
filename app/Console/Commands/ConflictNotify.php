@@ -12,7 +12,7 @@ use Illuminate\Console\Command;
  * Only asks the queue worker to send; it sends nothing itself. The scheduler runs it.
  */
 #[Signature('conflict:notify')]
-#[Description('Queue an email for each property with conflicts its host has not been told about')]
+#[Description('Queue an email for each property with conflicts or paused checks its host should be told about')]
 class ConflictNotify extends Command
 {
     public function handle(ConflictNotifier $notifier): int

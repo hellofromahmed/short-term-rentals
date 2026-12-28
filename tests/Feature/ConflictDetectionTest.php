@@ -611,6 +611,35 @@ class ConflictDetectionTest extends TestCase
         return ['feed' => ['feed'], 'property' => ['property']];
     }
 
+    public function test_marks_a_property_over_the_booking_limit_until_it_is_back_under(): void
+    {
+        $this->fill(10000);
+        $this->detect();
+        $this->assertNull($this->property->fresh()->checks_paused_at);
+
+        $extra = $this->booking($this->first, '2029-02-01', '2029-02-05');
+        $this->detect();
+        $pausedAt = now()->toDateTimeString();
+        $this->assertSame($pausedAt, $this->property->fresh()->checks_paused_at?->toDateTimeString());
+
+        $this->property->forceFill(['checks_paused_notified_at' => now()])->save();
+        $this->travel(1)->hours();
+        $this->detect();
+        $this->assertSame($pausedAt, $this->property->fresh()->checks_paused_at?->toDateTimeString());
+        $this->assertNotNull($this->property->fresh()->checks_paused_notified_at);
+
+        $extra->update(['cancelled_at' => now()]);
+        $this->detect();
+        $this->assertNull($this->property->fresh()->checks_paused_at);
+        $this->assertNull($this->property->fresh()->checks_paused_notified_at);
+
+        $extra->update(['cancelled_at' => null]);
+        $this->travel(1)->hours();
+        $this->detect();
+        $this->assertSame(now()->toDateTimeString(), $this->property->fresh()->checks_paused_at?->toDateTimeString());
+        $this->assertNull($this->property->fresh()->checks_paused_notified_at);
+    }
+
     private function detect(): void
     {
         app(ConflictDetector::class)->detect($this->property->id);

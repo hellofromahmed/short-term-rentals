@@ -18,7 +18,7 @@ UI, user accounts, payments, direct Airbnb/Booking.com APIs, writing back to cal
 Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for iCal.
 
 ## Data
-- properties: name, timezone, email (optional)
+- properties: name, timezone, email (optional), conflicts_emailed_at, checks_paused_at, checks_paused_notified_at
 - feeds: property_id, url (encrypted), url_hash (SHA-256 of the trimmed URL), last_synced_at, last_error, etag; unique (property_id, url_hash)
 - bookings: feed_id, uid, starts_on, ends_on (exclusive), cancelled_at; unique (feed_id, uid)
 - conflicts: booking_a_id, booking_b_id, notified_at, resolved_at
@@ -41,11 +41,15 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 ## Email rules
 - A new conflict waits 30 minutes (`CONFLICT_NOTIFY_AFTER_MINUTES`) before it is emailed, so that a false alarm can disappear. Keep the wait longer than the sync interval, so that both calendars are read again first.
 - One email per property holds all its waiting conflicts that still hold when it is sent. It lists the 50 earliest and summarises the rest per pair of calendars.
+- A property gets at most one email in 60 minutes; conflicts found in between go in the next one. The hour is taken before sending and given back when the send fails, so a lost reply from the mail server can repeat an email (up to 3 copies). A send killed by a timeout keeps the hour. A changed address resets it.
+- A job makes 3 attempts; once it is given up, the property is left for an hour.
+- At 1,000 open conflicts, an email that lists conflicts says there may be more.
+- A property over the 10,000 upcoming booking limit is told once that new double bookings are not being checked, in the same email as waiting conflicts or alone, and it counts toward the hour. Going back under and over again, or a changed address, tells them again.
 - Delivery is at-least-once: a crash just after sending may repeat an email, but none is silently lost that way.
 - A property without an address gets no email, and its conflicts stay unsent. A changed address is told about all open conflicts.
 - A re-opened conflict is emailed again.
 - Known gap: a feed that changes its event IDs on every download recreates its conflicts each sync, so they never wait long enough and are never emailed.
-- Do not configure a real mail provider or release until conflict emails are limited to one per hour.
+- Do not configure a real mail provider or release until the app requires TLS and certificate checks for a mail server that is not local (#38).
 
 ## Import rules
 

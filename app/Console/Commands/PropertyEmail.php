@@ -67,8 +67,9 @@ class PropertyEmail extends Command
     }
 
     /**
-     * A new address has not been told about anything, so the open conflicts become unsent again.
-     * The property row is locked first, as in conflict detection and when an email is marked sent.
+     * A new address has not been told about anything, so the open conflicts and a pause in checking
+     * become unsent again, and the hour since the last email no longer counts. The property row is
+     * locked first, as in conflict detection and when an email is marked sent.
      *
      * @return bool false when the property was removed in the meantime
      */
@@ -85,7 +86,11 @@ class PropertyEmail extends Command
                 return true;
             }
 
-            $property->update(['email' => $email]);
+            $property->forceFill([
+                'email' => $email,
+                'conflicts_emailed_at' => null,
+                'checks_paused_notified_at' => null,
+            ])->save();
 
             // Through the base query, so that `updated_at` keeps saying when the pair was opened.
             Conflict::query()

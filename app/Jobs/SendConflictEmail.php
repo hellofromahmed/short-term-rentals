@@ -20,8 +20,9 @@ use Throwable;
  * Sends one property's conflict email on the queue. It carries only the property ID, so no address
  * is stored in Redis. What is to be sent is read when it runs, so a second run finds nothing.
  *
- * A property has at most one job waiting, retrying or running. A run that is given up is made good
- * by the next `conflict:notify`.
+ * A property has at most one job waiting, retrying or running. A run that is given up holds the
+ * property for an hour, so an address that is always refused is not tried all day, and is then made
+ * good by `conflict:notify`.
  */
 #[Tries(3)]
 #[Backoff([60, 300])]
@@ -51,22 +52,50 @@ class SendConflictEmail implements ShouldBeUnique, ShouldQueue
     public function handle(ConflictNotifier $notifier): void
     {
         try {
-            // MySQL waits 50 seconds for a locked row by default. SQLite has no such setting.
-            if (DB::getDriverName() === 'mysql') {
-                DB::statement('SET SESSION innodb_lock_wait_timeout = '.self::LOCK_WAIT_SECONDS);
-            }
+            $this->limitLockWait();
 
             $notifier->notify($this->propertyId);
         } catch (Throwable $exception) {
-            // Never the message or the object: an SMTP error often quotes the recipient.
-            Log::error('Sending a conflict email failed.', [
-                'property_id' => $this->propertyId,
-                'exception' => $exception::class,
-                'file' => $exception->getFile(),
-                'line' => $exception->getLine(),
-            ]);
+            $this->logFailure('Sending a conflict email failed.', $exception);
 
             throw new ConflictEmailException(ConflictEmailException::MESSAGE);
         }
+    }
+
+    /**
+     * Runs once the job is given up, after its last attempt or a timeout.
+     */
+    public function failed(?Throwable $exception): void
+    {
+        try {
+            $this->limitLockWait();
+
+            app(ConflictNotifier::class)->holdHour($this->propertyId);
+        } catch (Throwable $failure) {
+            $this->logFailure('Holding conflict emails for an hour failed.', $failure);
+        }
+    }
+
+    /**
+     * MySQL waits 50 seconds for a locked row by default. SQLite has no such setting.
+     */
+    private function limitLockWait(): void
+    {
+        if (DB::getDriverName() === 'mysql') {
+            DB::statement('SET SESSION innodb_lock_wait_timeout = '.self::LOCK_WAIT_SECONDS);
+        }
+    }
+
+    /**
+     * Never the message or the object: an SMTP error often quotes the recipient.
+     */
+    private function logFailure(string $message, Throwable $exception): void
+    {
+        Log::error($message, [
+            'property_id' => $this->propertyId,
+            'exception' => $exception::class,
+            'file' => $exception->getFile(),
+            'line' => $exception->getLine(),
+        ]);
     }
 }
