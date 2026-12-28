@@ -152,6 +152,9 @@ Use only fake addresses locally. No command prints an address back, so if you mi
 - A property with more than 10,000 upcoming bookings is not checked for new double bookings. Its host is told once, in the same email as any waiting conflicts or in one of its own, and again if the property drops to 10,000 or fewer and later goes over again.
 - With the `log` mailer, or any `failover` or `roundrobin` mailer, nothing is sent, whether `MAIL_MAILER` or `MAIL_URL` selects it: an address, a message or the SMTP username could end up in the log files. The conflicts stay unsent and the worker logs a warning. Use a single mailer, such as `smtp`.
 - `MAIL_URL` is optional and replaces the matching `MAIL_*` settings. Start it with `smtp://`, not `smtps://`, and use port 465 for implicit TLS. An empty `MAIL_URL` is ignored.
+- A mail server that is not local must use TLS with a certificate the app can verify: the app requires STARTTLS (ports 587 and 25) or implicit TLS (port 465), whatever `MAIL_URL` says. Without it the send fails and the conflicts stay unsent. With certificate checks turned off (`verify_peer=0`) nothing is sent and the worker logs a warning. There is no exception for your own server without TLS or with a self-signed certificate.
+- Local means a mail host of exactly `127.0.0.1`, `localhost` or `[::1]`, plus `mailpit` when `APP_ENV` is `local` or `testing`. A tunnel listening on one of these is trusted.
+- This rule covers SMTP and the conflict email, the only mail the app sends. Anything new that sends mail must apply it too, and other mail transports are not checked.
 
 #### One email an hour
 
@@ -161,8 +164,6 @@ After an email is sent without an error, the same address gets no other one for 
 - Giving a property a new address starts afresh, so it can be emailed at once.
 
 A send cut off by the worker's time limit uses up the hour, because the email may have gone out.
-
-**Do not configure a real mail provider, or release the app, until the app requires TLS and certificate checks for a mail server that is not local** ([#38](https://github.com/hellofromahmed/short-term-rentals/issues/38)).
 
 #### Calendars that change their event IDs
 
