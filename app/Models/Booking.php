@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Casts\CalendarDate;
 use Database\Factories\BookingFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -15,6 +16,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * Query builder calls bypass the casts: pass `uid` as a string and dates via `toDateString()`.
  */
 #[Fillable(['uid', 'starts_on', 'ends_on', 'cancelled_at'])]
+#[Hidden(['uid'])]
 class Booking extends Model
 {
     /** @use HasFactory<BookingFactory> */

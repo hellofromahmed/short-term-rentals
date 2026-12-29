@@ -2,14 +2,13 @@
 
 namespace App\Console\Commands;
 
+use App\Conflicts\PropertyUpdater;
 use App\Console\Commands\Concerns\ReadsFeedInput;
-use App\Console\Commands\Concerns\ValidatesHostEmail;
-use App\Models\Conflict;
 use App\Models\Property;
+use App\Rules\HostEmailRules;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 use Throwable;
@@ -23,9 +22,8 @@ use Throwable;
 class PropertyEmail extends Command
 {
     use ReadsFeedInput;
-    use ValidatesHostEmail;
 
-    public function handle(): int
+    public function handle(PropertyUpdater $updater): int
     {
         $id = $this->readId($this->argument('property'));
 
@@ -35,7 +33,7 @@ class PropertyEmail extends Command
 
         $validator = Validator::make(
             ['email' => $this->argument('email')],
-            ['email' => $this->emailRules()],
+            ['email' => HostEmailRules::rules()],
         );
 
         if ($validator->fails()) {
@@ -45,7 +43,7 @@ class PropertyEmail extends Command
         }
 
         try {
-            if (! $this->saveEmail($id, $this->argument('email'))) {
+            if (! $updater->update($id, ['email' => $this->argument('email')])) {
                 return $this->unknownProperty();
             }
         } catch (Throwable $exception) {
@@ -64,43 +62,6 @@ class PropertyEmail extends Command
         $this->info("Property {$id} email saved.");
 
         return self::SUCCESS;
-    }
-
-    /**
-     * A new address has not been told about anything, so the open conflicts and a pause in checking
-     * become unsent again, and the hour since the last email no longer counts. The property row is
-     * locked first, as in conflict detection and when an email is marked sent.
-     *
-     * @return bool false when the property was removed in the meantime
-     */
-    private function saveEmail(int $id, #[\SensitiveParameter] string $email): bool
-    {
-        return DB::transaction(function () use ($id, $email): bool {
-            $property = Property::query()->lockForUpdate()->find($id);
-
-            if ($property === null) {
-                return false;
-            }
-
-            if ($property->email === $email) {
-                return true;
-            }
-
-            $property->forceFill([
-                'email' => $email,
-                'conflicts_emailed_at' => null,
-                'checks_paused_notified_at' => null,
-            ])->save();
-
-            // Through the base query, so that `updated_at` keeps saying when the pair was opened.
-            Conflict::query()
-                ->whereNull('resolved_at')
-                ->whereIn('booking_a_id', $property->bookings()->select('bookings.id'))
-                ->toBase()
-                ->update(['notified_at' => null]);
-
-            return true;
-        }, attempts: 3);
     }
 
     private function unknownProperty(): int

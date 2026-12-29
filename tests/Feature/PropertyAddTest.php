@@ -101,6 +101,15 @@ class PropertyAddTest extends TestCase
         $this->assertStringNotContainsString('host@', $logged[0]->message.var_export($logged[0]->context, true));
     }
 
+    public function test_a_name_with_control_characters_creates_nothing(): void
+    {
+        $this->artisan('property:add', ['name' => "Sea\e[31mView", 'timezone' => 'Europe/Athens'])
+            ->expectsOutput('The name field format is invalid.')
+            ->assertExitCode(1);
+
+        $this->assertSame(0, Property::count());
+    }
+
     #[DataProvider('invalidInput')]
     public function test_invalid_input_creates_nothing(string $name, string $timezone): void
     {

@@ -4,12 +4,13 @@ namespace App\Console\Commands;
 
 use App\Console\Commands\Concerns\ReadsFeedInput;
 use App\Ical\FeedFetcher;
+use App\Ical\FeedLinkReplacer;
 use App\Models\Feed;
+use App\Rules\FeedLinkRules;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
 use Illuminate\Database\UniqueConstraintViolationException;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -23,7 +24,7 @@ class FeedUpdate extends Command
 {
     use ReadsFeedInput;
 
-    public function handle(FeedFetcher $fetcher): int
+    public function handle(FeedFetcher $fetcher, FeedLinkReplacer $replacer): int
     {
         $id = $this->readId($this->argument('feed'));
 
@@ -33,10 +34,10 @@ class FeedUpdate extends Command
         }
 
         try {
-            return $this->updateFeed($id, $fetcher);
+            return $this->updateFeed($id, $fetcher, $replacer);
         } catch (UniqueConstraintViolationException) {
             // The unique index decides, because checking first and saving after could race.
-            $this->error('This property already has that feed.');
+            $this->error(FeedLinkRules::DUPLICATE);
         } catch (Throwable $exception) {
             // Never the message or the object: either can hold the URL.
             Log::error('Updating a feed failed.', [
@@ -51,7 +52,7 @@ class FeedUpdate extends Command
         return self::FAILURE;
     }
 
-    private function updateFeed(int $id, FeedFetcher $fetcher): int
+    private function updateFeed(int $id, FeedFetcher $fetcher, FeedLinkReplacer $replacer): int
     {
         $url = $this->askForFeedUrl($fetcher);
 
@@ -59,7 +60,7 @@ class FeedUpdate extends Command
             return self::FAILURE;
         }
 
-        if (! $this->replaceUrl($id, $url)) {
+        if (! $replacer->replace($id, $url)) {
             return $this->unknownFeed();
         }
 
@@ -67,29 +68,6 @@ class FeedUpdate extends Command
         $this->line("To import from the new link now, run: feed:sync {$id}");
 
         return self::SUCCESS;
-    }
-
-    /**
-     * The feed is loaded again under a row lock, because the prompt may have been open for minutes.
-     * Eloquent only writes attributes that differ from what it loaded, so an old copy would not
-     * clear an error that a sync wrote in the meantime. The lock is the one an import takes.
-     *
-     * @return bool false when the feed was removed in the meantime
-     */
-    private function replaceUrl(int $id, #[\SensitiveParameter] string $url): bool
-    {
-        return DB::transaction(function () use ($id, $url): bool {
-            $feed = Feed::query()->lockForUpdate()->find($id);
-
-            if ($feed === null) {
-                return false;
-            }
-
-            // The status belonged to the old link.
-            $feed->update(['url' => $url, 'last_synced_at' => null, 'last_error' => null, 'etag' => null]);
-
-            return true;
-        }, attempts: 3);
     }
 
     private function unknownFeed(): int

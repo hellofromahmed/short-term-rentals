@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Console\Commands\Concerns\ReadsFeedInput;
 use App\Ical\FeedFetcher;
 use App\Models\Property;
+use App\Rules\FeedLinkRules;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
@@ -38,7 +39,7 @@ class FeedAdd extends Command
         try {
             return $this->addFeed($property, $fetcher);
         } catch (UniqueConstraintViolationException) {
-            $this->error('This property already has that feed.');
+            $this->error(FeedLinkRules::DUPLICATE);
         } catch (Throwable $exception) {
             // Never the message or the object: either can hold the URL.
             Log::error('Adding a feed failed.', [

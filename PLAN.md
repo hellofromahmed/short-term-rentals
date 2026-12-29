@@ -54,6 +54,12 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 - Over SMTP, a mail server that is not local gets the email only over TLS (STARTTLS or implicit) with certificate and host name checks, whatever `MAIL_URL` says; with the checks off, nothing is sent. Local is exactly `127.0.0.1`, `localhost` or `[::1]`, plus `mailpit` in the `local` and `testing` environments. No exceptions for a server without TLS or with a self-signed certificate.
 - That rule is applied where the conflict email is sent, so any new mail path must apply it. Non-SMTP transports are not checked; revisit when a mail provider is added.
 
+## API rules
+- One bearer token (`API_TOKEN`, at least 32 characters) protects every route under `/api`; there are no accounts. It may delete properties and feeds permanently and set the host's email address.
+- 60 requests a minute per IP address, counted before the token is checked.
+- No response holds a feed link, its hash, a booking UID or an email address. Errors have fixed messages, and the log gets only the exception class, file and line.
+- A feed link is read from the request body only. No other origin is allowed (CORS).
+
 ## Import rules
 
 ### A broken feed changes nothing
