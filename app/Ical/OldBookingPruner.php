@@ -189,10 +189,9 @@ class OldBookingPruner
             }
         }
 
-        // Deleted here rather than by the cascade, so that each statement stays small.
+        // Their conflicts go by the cascade, which finds them by index. Do not delete those by booking
+        // ID here: when few or none of the IDs have rows, MySQL can scan the whole table for it.
         foreach (array_chunk($removable, self::CHUNK_SIZE) as $ids) {
-            Conflict::query()->whereIn('booking_a_id', $ids)->delete();
-            Conflict::query()->whereIn('booking_b_id', $ids)->delete();
             Booking::query()->whereKey($ids)->delete();
         }
 
