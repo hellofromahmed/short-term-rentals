@@ -6,6 +6,8 @@ use App\Casts\CalendarDate;
 use Database\Factories\BookingFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
+use Illuminate\Database\Eloquent\Attributes\Scope;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -28,6 +30,18 @@ class Booking extends Model
     public function feed(): BelongsTo
     {
         return $this->belongsTo(Feed::class);
+    }
+
+    /**
+     * Not cancelled and ending after `$today`, the date in the property's timezone as `Y-m-d`.
+     *
+     * @param  Builder<Booking>  $query
+     */
+    #[Scope]
+    protected function upcoming(Builder $query, string $today): void
+    {
+        $query->whereNull($query->qualifyColumn('cancelled_at'))
+            ->where($query->qualifyColumn('ends_on'), '>', $today);
     }
 
     /**

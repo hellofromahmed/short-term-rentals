@@ -1,5 +1,7 @@
 <?php
 
+use App\Http\Controllers\Api\BookingController;
+use App\Http\Controllers\Api\ConflictController;
 use App\Http\Controllers\Api\FeedController;
 use App\Http\Controllers\Api\PropertyController;
 use Illuminate\Support\Facades\Route;
@@ -23,3 +25,8 @@ Route::controller(FeedController::class)->group(function (): void {
     Route::patch('feeds/{feed}', 'update')->whereNumber('feed')->name('feeds.update');
     Route::delete('feeds/{feed}', 'destroy')->whereNumber('feed')->name('feeds.destroy');
 });
+
+Route::get('properties/{property}/bookings', [BookingController::class, 'index'])
+    ->whereNumber('property')->name('properties.bookings.index');
+Route::get('properties/{property}/conflicts', [ConflictController::class, 'index'])
+    ->whereNumber('property')->name('properties.conflicts.index');

@@ -59,6 +59,8 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 - 60 requests a minute per IP address, counted before the token is checked.
 - No response holds a feed link, its hash, a booking UID or an email address. Errors have fixed messages, and the log gets only the exception class, file and line.
 - A feed link is read from the request body only. No other origin is allowed (CORS).
+- Lists hold 50 entries a page. Bookings are `upcoming` (default: not cancelled, ending after today in the property timezone) or `all`, ordered by start date then ID.
+- Conflicts are `open` (default: unresolved, neither stay cancelled or ended; the overlap is not checked again), `resolved` (`resolved_at` set) or `all`, ordered by ID.
 
 ## Import rules
 

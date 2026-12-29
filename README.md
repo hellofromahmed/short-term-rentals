@@ -2,7 +2,7 @@
 
 A host who lists one property on several sites can get double-booked. This app imports the iCal feeds, detects overlapping bookings and emails the host. It is built with Laravel and queues. See [PLAN.md](PLAN.md) for the scope.
 
-**Status:** early development. You can add properties and manage their feeds by command or through a [JSON API](#json-api), and import the bookings by command. Feeds are synced on a schedule. Overlapping bookings are detected after a sync, and the host is emailed about new ones. Email goes to a local fake inbox only.
+**Status:** early development. You can add properties and manage their feeds by command or through a [JSON API](#json-api), which also lists bookings and double bookings, and import the bookings by command. Feeds are synced on a schedule. Overlapping bookings are detected after a sync, and the host is emailed about new ones. Email goes to a local fake inbox only.
 
 ## Run it locally
 
@@ -245,7 +245,7 @@ Limits:
 
 ## JSON API
 
-The API manages properties and feeds. Every request needs one token, and whoever holds it can read, change and delete everything, including where conflict emails go. Make one and put it in `.env` as `API_TOKEN`:
+The API manages properties and feeds, and lists bookings and double bookings. Every request needs one token, and whoever holds it can read, change and delete everything, including where conflict emails go. Make one and put it in `.env` as `API_TOKEN`:
 
 ```bash
 openssl rand -hex 32
@@ -269,6 +269,8 @@ curl -H "Authorization: Bearer $API_TOKEN" -H 'Accept: application/json' http://
 | `DELETE /api/properties/{id}` | delete | |
 | `GET /api/properties/{id}/feeds` | list its feeds | |
 | `POST /api/properties/{id}/feeds` | add a feed | `url` |
+| `GET /api/properties/{id}/bookings` | list its bookings | |
+| `GET /api/properties/{id}/conflicts` | list its double bookings | |
 | `GET /api/feeds/{id}` | show | |
 | `PATCH /api/feeds/{id}` | replace the link | `url` |
 | `DELETE /api/feeds/{id}` | delete | |
@@ -280,6 +282,28 @@ curl -H "Authorization: Bearer $API_TOKEN" -H 'Accept: application/json' http://
 - Lists hold 50 entries a page; use `?page=2`.
 - One IP address may send 60 requests a minute, whatever the token.
 - Changing a property's timezone leaves the stored dates until the next successful sync.
+
+### Bookings and double bookings
+
+Choose what a list holds with `?status=`. Dates are `Y-m-d`, and `ends_on` is the checkout day.
+
+| List | `status` | Holds |
+|---|---|---|
+| bookings | `upcoming` (default) | not cancelled, ending after today in the property's timezone |
+| bookings | `all` | every stored booking, cancelled and past ones too |
+| conflicts | `open` (default) | not resolved, and neither stay cancelled or ended |
+| conflicts | `resolved` | `resolved_at` is set |
+| conflicts | `all` | every stored double booking |
+
+Bookings are ordered by start date, double bookings by when they were first recorded (oldest first). A double booking holds its two bookings as `booking_a` and `booking_b`.
+
+Limits:
+
+- A conflict not yet resolved by detection, whose stay has ended or been cancelled, appears only under `all`.
+- `resolved` includes past stays, and shows the bookings' current dates.
+- `open` can briefly list a pair that no longer overlaps. The conflict email checks the overlap again before it is sent.
+- Not every double booking is listed while a property has 1,000 open conflicts or while its checks are paused (`checks_paused_at` is set; see [conflict emails](#conflict-emails)).
+- History is limited, because [old bookings are removed](#old-bookings-are-removed) with their resolved double bookings.
 
 ## Checks
 
