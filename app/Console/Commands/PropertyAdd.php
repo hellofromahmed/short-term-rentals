@@ -2,8 +2,9 @@
 
 namespace App\Console\Commands;
 
-use App\Console\Commands\Concerns\ValidatesHostEmail;
 use App\Models\Property;
+use App\Rules\HostEmailRules;
+use App\Rules\PropertyNameRules;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
@@ -18,17 +19,15 @@ use Throwable;
 #[Description('Add a property')]
 class PropertyAdd extends Command
 {
-    use ValidatesHostEmail;
-
     public function handle(): int
     {
         $data = ['name' => trim($this->argument('name')), 'timezone' => $this->argument('timezone')];
-        $rules = ['name' => ['required', 'string', 'max:255'], 'timezone' => ['required', 'string', 'timezone:all']];
+        $rules = ['name' => PropertyNameRules::rules(), 'timezone' => ['required', 'string', 'timezone:all']];
 
         // `--email=` with nothing after it is a mistake, not the same as leaving the option out.
         if ($this->option('email') !== null) {
             $data['email'] = $this->option('email');
-            $rules['email'] = $this->emailRules();
+            $rules['email'] = HostEmailRules::rules();
         }
 
         $validator = Validator::make($data, $rules);
