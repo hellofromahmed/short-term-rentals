@@ -16,6 +16,8 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use stdClass;
 use Symfony\Component\Mailer\Transport\RoundRobinTransport;
+use Symfony\Component\Mailer\Transport\Smtp\EsmtpTransport;
+use Symfony\Component\Mailer\Transport\Smtp\Stream\SocketStream;
 use Throwable;
 
 /**
@@ -29,6 +31,9 @@ use Throwable;
  * both send, and given back if the send throws. A worker killed during a send keeps it, because the
  * email may have gone out. The same email says when new double bookings are not being checked.
  *
+ * Over SMTP to a server that is not local, it is sent only with TLS and certificate checks. This is
+ * done here, so any other way of sending mail must do the same.
+ *
  * A conflict is waiting once `updated_at` is old enough. For an unsent row that is when it was
  * opened or re-opened: the detector's `upsert` sets `updated_at` and leaves open pairs untouched.
  * A pair that replaced one with the same feeds and dates takes over that one's `updated_at` and
@@ -37,6 +42,9 @@ use Throwable;
 class ConflictNotifier
 {
     private const MINUTES_BETWEEN_EMAILS = 60;
+
+    /** Matched exactly, with no DNS lookup. An IPv6 host is written in brackets. */
+    private const LOCAL_MAIL_HOSTS = ['127.0.0.1', 'localhost', '[::1]'];
 
     public function __construct(private ConflictDetector $detector)
     {
@@ -96,6 +104,15 @@ class ConflictNotifier
             Log::warning(
                 'Conflict emails are not sent with a log, failover or roundrobin mailer, '
                 .'which can write addresses to the log. Set MAIL_MAILER.',
+                ['property_id' => $property->id],
+            );
+
+            return;
+        }
+
+        if (! $this->requireSecureMailConnection()) {
+            Log::warning(
+                'Conflict emails are not sent with certificate checks off for a mail server that is not local.',
                 ['property_id' => $property->id],
             );
 
@@ -204,6 +221,51 @@ class ConflictNotifier
         $transport = Mail::mailer()->getSymfonyTransport();
 
         return $transport instanceof LogTransport || $transport instanceof RoundRobinTransport;
+    }
+
+    /**
+     * Makes the SMTP transport require TLS, unless its server is local. The transport Laravel built
+     * is changed, because `MAIL_URL` can replace the host and every option. STARTTLS and the
+     * certificate are only tried on connecting, so those failures are failed sends.
+     *
+     * @return bool false if certificate checks are off for a server that is not local
+     */
+    private function requireSecureMailConnection(): bool
+    {
+        $transport = Mail::mailer()->getSymfonyTransport();
+
+        if (! $transport instanceof EsmtpTransport) {
+            return true;
+        }
+
+        $stream = $transport->getStream();
+
+        if (! $stream instanceof SocketStream) {
+            return false;
+        }
+
+        if ($this->isLocalMailHost($stream->getHost())) {
+            return true;
+        }
+
+        $ssl = $stream->getStreamOptions()['ssl'] ?? [];
+
+        if (($ssl['verify_peer'] ?? true) !== true || ($ssl['verify_peer_name'] ?? true) !== true) {
+            return false;
+        }
+
+        $transport->setRequireTls(true);
+
+        return true;
+    }
+
+    /**
+     * `mailpit` is the local inbox of Sail. Elsewhere the name could be any machine.
+     */
+    private function isLocalMailHost(string $host): bool
+    {
+        return in_array($host, self::LOCAL_MAIL_HOSTS, true)
+            || ($host === 'mailpit' && app()->environment('local', 'testing'));
     }
 
     private function cutoff(): CarbonImmutable

@@ -11,6 +11,7 @@ use App\Models\Booking;
 use App\Models\Conflict;
 use App\Models\Feed;
 use App\Models\Property;
+use ArrayObject;
 use Closure;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -26,9 +27,12 @@ use Illuminate\Support\Facades\Mail;
 use PHPUnit\Framework\Attributes\DataProvider;
 use ReflectionClass;
 use RuntimeException;
+use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
 use Symfony\Component\Mailer\SentMessage;
 use Symfony\Component\Mailer\Transport\AbstractTransport;
+use Symfony\Component\Mailer\Transport\Smtp\EsmtpTransport;
 use Symfony\Component\Mime\Email;
+use Symfony\Component\Process\Process;
 use Tests\BuildsCalendars;
 use Tests\TestCase;
 
@@ -43,6 +47,12 @@ class ConflictEmailTest extends TestCase
 
     private Feed $second;
 
+    private ?Process $server = null;
+
+    private ?string $certificate = null;
+
+    private ?string $received = null;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -55,6 +65,17 @@ class ConflictEmailTest extends TestCase
         ]);
         $this->first = Feed::factory()->for($this->property)->create();
         $this->second = Feed::factory()->for($this->property)->create();
+    }
+
+    protected function tearDown(): void
+    {
+        $this->server?->stop();
+
+        foreach (array_filter([$this->certificate, $this->received]) as $file) {
+            unlink($file);
+        }
+
+        parent::tearDown();
     }
 
     public function test_sends_one_email_with_labelled_dates_earliest_night_first(): void
@@ -921,6 +942,229 @@ class ConflictEmailTest extends TestCase
         $this->assertDoesNotMatchRegularExpression('/^Bcc:/mi', $email->toString());
     }
 
+    public function test_a_server_that_is_not_local_and_offers_no_tls_is_sent_nothing_but_the_greeting(): void
+    {
+        $this->useStubServer('plain', '127.1');
+        $conflict = $this->conflict();
+        $this->travel(31)->minutes();
+
+        $this->assertSendFails();
+
+        $this->assertSame(['EHLO'], $this->commandsReceived());
+        $this->assertNull($conflict->fresh()->notified_at);
+        $this->assertNull($this->emailedAt());
+    }
+
+    public function test_a_server_that_is_not_local_and_rejects_ehlo_gets_no_helo(): void
+    {
+        $this->useStubServer('reject-ehlo', '127.1');
+        $this->conflict();
+        $this->travel(31)->minutes();
+
+        $this->assertSendFails();
+
+        $this->assertSame(['EHLO'], $this->commandsReceived());
+    }
+
+    #[DataProvider('badCertificates')]
+    public function test_a_certificate_that_cannot_be_checked_stops_the_send(
+        string $mode,
+        string $name,
+        bool $trusted,
+    ): void {
+        $logged = $this->recordLogs();
+        $this->useStubServer($mode, 'LOCALHOST', $name);
+
+        if ($trusted) {
+            $this->trustTheStubCertificate();
+        }
+
+        $conflict = $this->conflict();
+        $this->travel(31)->minutes();
+
+        // Through the job, to see what it logs.
+        try {
+            $this->notify();
+            $this->fail('The email was sent.');
+        } catch (ConflictEmailException) {
+            $this->server->wait();
+        }
+
+        $this->assertSame($mode === 'starttls' ? ['EHLO', 'STARTTLS'] : [], $this->commandsReceived());
+        $this->assertNull($conflict->fresh()->notified_at);
+        $this->assertNotEmpty($logged);
+        $log = json_encode($logged->getArrayCopy());
+        $this->assertStringNotContainsStringIgnoringCase('localhost', $log);
+        $this->assertStringNotContainsString('fake-password', $log);
+        $this->assertStringNotContainsString('host@example.com', $log);
+    }
+
+    /**
+     * @return array<string, array{string, string, bool}> mode, certificate name, whether it is trusted
+     */
+    public static function badCertificates(): array
+    {
+        return [
+            'untrusted after STARTTLS' => ['starttls', 'localhost', false],
+            'wrong name after STARTTLS' => ['starttls', 'wrong.example.test', true],
+            'untrusted with implicit TLS' => ['implicit', 'localhost', false],
+            'wrong name with implicit TLS' => ['implicit', 'wrong.example.test', true],
+        ];
+    }
+
+    #[DataProvider('tlsModes')]
+    public function test_sends_over_tls_to_a_server_with_a_valid_certificate(string $mode, array $before): void
+    {
+        $this->useStubServer($mode, 'LOCALHOST');
+        $this->trustTheStubCertificate();
+        $conflict = $this->conflict();
+        $this->travel(31)->minutes();
+
+        $this->notify();
+
+        $lines = $this->linesReceived();
+        $this->assertSame($before, array_values(array_filter(
+            $this->commandsReceived(),
+            fn (string $command): bool => $command !== 'tls>',
+        )));
+        $this->assertContains('tls> RCPT TO:<host@example.com>', $lines);
+        $this->assertContains('tls> DATA', $lines);
+        $this->assertNotNull($conflict->fresh()->notified_at);
+    }
+
+    /**
+     * @return array<string, array{string, list<string>}> mode and the commands sent in the clear
+     */
+    public static function tlsModes(): array
+    {
+        return [
+            'STARTTLS' => ['starttls', ['EHLO', 'STARTTLS']],
+            'implicit TLS' => ['implicit', []],
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $settings
+     */
+    #[DataProvider('localServerSettings')]
+    public function test_a_local_server_without_tls_is_sent_the_email(array $settings): void
+    {
+        $this->useStubServer('plain', '127.0.0.1', settings: $settings);
+        $conflict = $this->conflict();
+        $this->travel(31)->minutes();
+
+        $this->notify();
+
+        $this->assertContains('RCPT TO:<host@example.com>', $this->linesReceived());
+        $this->assertNotNull($conflict->fresh()->notified_at);
+    }
+
+    /**
+     * @return array<string, array{array<string, mixed>}>
+     */
+    public static function localServerSettings(): array
+    {
+        return [
+            'default' => [[]],
+            'certificate checks off' => [['verify_peer' => false]],
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $settings
+     */
+    #[DataProvider('serversWithCertificateChecksOff')]
+    public function test_sends_nothing_with_certificate_checks_off_for_a_server_that_is_not_local(array $settings): void
+    {
+        $logged = [];
+        Event::listen(function (MessageLogged $event) use (&$logged): void {
+            $logged[] = [$event->level, $event->message, $event->context];
+        });
+        $this->useStubServer('plain', '127.1', settings: $settings);
+        $conflict = $this->conflict();
+        $this->travel(31)->minutes();
+
+        $this->notify();
+
+        $this->assertSame([[
+            'warning',
+            'Conflict emails are not sent with certificate checks off for a mail server that is not local.',
+            ['property_id' => $this->property->id],
+        ]], $logged);
+        $this->assertNull($conflict->fresh()->notified_at);
+        $this->assertNull($this->emailedAt());
+        $this->assertSame([], $this->linesReceived());
+    }
+
+    /**
+     * @return array<string, array{array<string, mixed>}>
+     */
+    public static function serversWithCertificateChecksOff(): array
+    {
+        return [
+            'setting' => [['verify_peer' => false]],
+            'implicit TLS on 465' => [['port' => 465, 'verify_peer' => false]],
+            'URL' => [['url' => 'smtp://mail.example.test:587?verify_peer=0']],
+            'host replaced by the URL' => [['url' => 'smtp://mailpit:1025?host=mail.example.test&verify_peer=0']],
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $settings
+     */
+    #[DataProvider('serversByWhetherTlsIsRequired')]
+    public function test_requires_tls_unless_the_server_is_local(
+        array $settings,
+        bool $required,
+        string $environment = 'testing',
+    ): void {
+        $this->app['env'] = $environment;
+        config([
+            'mail.default' => 'smtp',
+            'mail.mailers.smtp' => ['transport' => 'smtp', 'host' => 'mail.example.test', 'port' => 587, ...$settings],
+        ]);
+        // Stops the send before a connection is made.
+        Event::listen(MessageSending::class, fn (): bool => false);
+        $this->conflict();
+        $this->travel(31)->minutes();
+
+        $this->notify();
+
+        $transport = Mail::mailer()->getSymfonyTransport();
+        $this->assertInstanceOf(EsmtpTransport::class, $transport);
+        $this->assertSame($required, $transport->isTlsRequired());
+    }
+
+    /**
+     * @return array<string, array{0: array<string, mixed>, 1: bool, 2?: string}>
+     */
+    public static function serversByWhetherTlsIsRequired(): array
+    {
+        return [
+            'port 587' => [[], true],
+            'port 25' => [['port' => 25], true],
+            'port 465' => [['port' => 465], true],
+            'turned off by the URL' => [['url' => 'smtp://mail.example.test:587?require_tls=false'], true],
+            'STARTTLS turned off by the URL' => [['url' => 'smtp://mail.example.test:587?auto_tls=0'], true],
+            'mailpit host replaced by the URL' => [['url' => 'smtp://mailpit:1025?host=mail.example.test'], true],
+            'local host replaced by the URL' => [
+                ['host' => '127.0.0.1', 'url' => 'smtp://mail.example.test:587'],
+                true,
+            ],
+            'private address' => [['host' => '192.168.1.10'], true],
+            'other loopback address' => [['host' => '127.0.0.2'], true],
+            'local name in another letter case' => [['host' => 'LOCALHOST'], true],
+            'mailpit in production' => [['host' => 'mailpit'], true, 'production'],
+            'mailpit in staging' => [['host' => 'mailpit'], true, 'staging'],
+            'mailpit in testing' => [['host' => 'mailpit', 'port' => 1025], false],
+            'mailpit in local' => [['host' => 'mailpit', 'port' => 1025], false, 'local'],
+            '127.0.0.1' => [['host' => '127.0.0.1'], false, 'production'],
+            'localhost' => [['host' => 'localhost'], false, 'production'],
+            'IPv6 loopback' => [['host' => '[::1]'], false, 'production'],
+            'local with certificate checks off' => [['host' => '127.0.0.1', 'verify_peer' => false], false],
+        ];
+    }
+
     /**
      * A transport whose error quotes the recipient and the message, as an SMTP server's can.
      */
@@ -939,6 +1183,99 @@ class ConflictEmailTest extends TestCase
             }
         });
         config(['mail.default' => 'broken', 'mail.mailers.broken' => ['transport' => 'broken']]);
+    }
+
+    /**
+     * Starts `tests/Fixtures/mail/smtp-server.php` and makes it the whole `smtp` mailer.
+     *
+     * @param  array<string, mixed>  $settings
+     */
+    private function useStubServer(
+        string $mode,
+        string $host,
+        string $certificateName = 'localhost',
+        array $settings = [],
+    ): void {
+        $this->certificate = tempnam(sys_get_temp_dir(), 'smtp-certificate-');
+        $this->received = tempnam(sys_get_temp_dir(), 'smtp-received-');
+        $key = openssl_pkey_new(['private_key_bits' => 2048]);
+        $request = openssl_csr_new(['commonName' => $certificateName], $key);
+        openssl_x509_export(openssl_csr_sign($request, null, $key, days: 2), $certificate);
+        openssl_pkey_export($key, $privateKey);
+        file_put_contents($this->certificate, $certificate.$privateKey);
+
+        $this->server = new Process(
+            [PHP_BINARY, base_path('tests/Fixtures/mail/smtp-server.php'), $mode, $this->received, $this->certificate],
+            timeout: 30,
+        );
+        $this->server->start();
+        $this->server->waitUntil(fn (string $type, string $output): bool => str_contains($output, "\n"));
+
+        config([
+            'mail.default' => 'smtp',
+            'mail.mailers.smtp' => [
+                'transport' => 'smtp',
+                'scheme' => $mode === 'implicit' ? 'smtps' : 'smtp',
+                'host' => $host,
+                'port' => (int) $this->server->getOutput(),
+                'username' => 'fake-user',
+                'password' => 'fake-password',
+                'timeout' => 5,
+                ...$settings,
+            ],
+        ]);
+    }
+
+    private function trustTheStubCertificate(): void
+    {
+        $stream = Mail::mailer()->getSymfonyTransport()->getStream();
+        $stream->setStreamOptions(array_replace_recursive(
+            $stream->getStreamOptions(),
+            ['ssl' => ['cafile' => $this->certificate]],
+        ));
+    }
+
+    /**
+     * Calls the notifier itself, because a job that is given up holds the hour.
+     */
+    private function assertSendFails(): void
+    {
+        try {
+            app(ConflictNotifier::class)->notify($this->property->id);
+            $this->fail('The email was sent.');
+        } catch (TransportExceptionInterface) {
+            // The stub server ends when the connection is closed, so its log is then complete.
+            $this->server->wait();
+        }
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function linesReceived(): array
+    {
+        return file($this->received, FILE_IGNORE_NEW_LINES);
+    }
+
+    /**
+     * @return list<string> the first word of each line
+     */
+    private function commandsReceived(): array
+    {
+        return array_map(fn (string $line): string => strtok($line, ' '), $this->linesReceived());
+    }
+
+    /**
+     * @return ArrayObject<int, array{string, array<string, mixed>}>
+     */
+    private function recordLogs(): ArrayObject
+    {
+        $logged = new ArrayObject([]);
+        Event::listen(function (MessageLogged $event) use ($logged): void {
+            $logged[] = [$event->message, $event->context];
+        });
+
+        return $logged;
     }
 
     /**

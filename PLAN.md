@@ -51,7 +51,8 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 - Carry-over: a feed can change its event IDs, which cancels a booking and creates another. A new or re-opened pair with the same two feeds and the same dates for each as a conflict open at the start of the detection run takes over its age and `notified_at` (an emailed one wins, otherwise the oldest). A conflict resolved on an earlier run is not carried over.
 - Accepted: a cancellation and a rebooking with the same dates are not emailed again unless a sync cancels the old booking and detection runs before the new one appears, which can take weeks (empty calendar, events without a usable ID, failing syncs, lost detection). A second identical pair counts as already emailed. So does an emailed booking that was moved and then given a new ID, although the new dates were never sent.
 - Accepted: at 1,000 open conflicts, and after a pause above the booking limit, a recreated conflict can be treated as new.
-- Do not configure a real mail provider or release until the app requires TLS and certificate checks for a mail server that is not local (#38).
+- Over SMTP, a mail server that is not local gets the email only over TLS (STARTTLS or implicit) with certificate and host name checks, whatever `MAIL_URL` says; with the checks off, nothing is sent. Local is exactly `127.0.0.1`, `localhost` or `[::1]`, plus `mailpit` in the `local` and `testing` environments. No exceptions for a server without TLS or with a self-signed certificate.
+- That rule is applied where the conflict email is sent, so any new mail path must apply it. Non-SMTP transports are not checked; revisit when a mail provider is added.
 
 ## Import rules
 
