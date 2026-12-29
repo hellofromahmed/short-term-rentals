@@ -8,8 +8,10 @@ use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Symfony\Component\Console\Formatter\OutputFormatter;
+use Throwable;
 
 /**
  * Removes a feed for good. The database deletes its bookings, and their conflicts, with it. No
@@ -46,8 +48,21 @@ class FeedRemove extends Command
             return self::FAILURE;
         }
 
-        // One delete is atomic already. The transaction is there to retry it after a deadlock.
-        DB::transaction(fn () => $feed->delete(), attempts: 3);
+        try {
+            // One delete is atomic already. The transaction is there to retry it after a deadlock.
+            DB::transaction(fn () => $feed->delete(), attempts: 3);
+        } catch (Throwable $exception) {
+            // Never the message or the object: a database error repeats the statement and its values.
+            Log::error('Removing a feed failed.', [
+                'feed_id' => $feed->id,
+                'exception' => $exception::class,
+                'file' => $exception->getFile(),
+                'line' => $exception->getLine(),
+            ]);
+            $this->error('The feed could not be removed because of an unexpected error. Check it with feed:list.');
+
+            return self::FAILURE;
+        }
 
         $this->info("Feed {$feed->id} removed.");
 

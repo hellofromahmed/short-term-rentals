@@ -6,10 +6,14 @@ use App\Models\Booking;
 use App\Models\Conflict;
 use App\Models\Feed;
 use App\Models\Property;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use PHPUnit\Framework\Attributes\DataProvider;
+use RuntimeException;
 use Tests\TestCase;
 
 class FeedRemoveTest extends TestCase
@@ -102,6 +106,36 @@ class FeedRemoveTest extends TestCase
         $this->artisan('feed:remove', ['feed' => 1, '--force' => true])->assertSuccessful();
 
         $this->assertDatabaseCount('feeds', 0);
+    }
+
+    public function test_a_database_error_is_neither_shown_nor_logged(): void
+    {
+        $feed = $this->feed();
+        // Thrown after the row is deleted and inside the transaction, so it also has to roll back.
+        Feed::deleted(function (): void {
+            $statement = 'delete from "feeds" where "url" = ?';
+
+            throw new QueryException('sqlite', $statement, [self::URL], new RuntimeException('url-marker'));
+        });
+        $logged = [];
+        Event::listen(function (MessageLogged $event) use (&$logged): void {
+            $logged[] = $event;
+        });
+
+        $this->assertSame(1, Artisan::call('feed:remove', ['feed' => $feed->id, '--force' => true]));
+
+        $output = Artisan::output();
+        $message = 'The feed could not be removed because of an unexpected error. Check it with feed:list.';
+        $this->assertStringContainsString($message, $output);
+        $this->assertStringNotContainsString('url-marker', $output);
+        $this->assertDatabaseCount('feeds', 1);
+        $this->assertDatabaseCount('bookings', 1);
+        $this->assertCount(1, $logged);
+        $this->assertSame('Removing a feed failed.', $logged[0]->message);
+        $this->assertSame(['feed_id', 'exception', 'file', 'line'], array_keys($logged[0]->context));
+        $this->assertSame($feed->id, $logged[0]->context['feed_id']);
+        $this->assertSame(QueryException::class, $logged[0]->context['exception']);
+        $this->assertStringNotContainsString('url-marker', var_export($logged[0]->context, true));
     }
 
     #[DataProvider('unknownFeedIds')]
