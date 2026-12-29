@@ -46,6 +46,8 @@ vendor/bin/sail composer install
 vendor/bin/sail up -d                  # recreates the queue service, which now runs Horizon
 ```
 
+Do not `queue:retry` conflict jobs (`DetectConflicts`, `SendConflictEmail`) that failed before the upgrade: they would run on the `default` queue, beside the `conflicts` worker.
+
 ### Turning on conflict emails in an existing checkout
 
 Do this in order, before you give any property an address:

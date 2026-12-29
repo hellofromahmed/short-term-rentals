@@ -8,7 +8,7 @@ description: Stack, coding, testing, queue and git conventions for this calendar
 Product scope and data model: `PLAN.md`. Repo: `hellofromahmed/short-term-rentals`.
 
 ## Stack
-Laravel 13, PHPUnit 12, Pint, PHPCS (`phpcs.xml`). Code must run on PHP 8.4 (the lock file needs 8.4.1+; CI runs 8.4 and 8.5; Sail runs 8.5). MySQL 8.4 and Redis (queues and cache) are in use through Sail. Planned: Horizon, sabre/vobject. Check `composer.json` before assuming a package is installed.
+Laravel 13, PHPUnit 12, Pint, PHPCS (`phpcs.xml`). Code must run on PHP 8.4 (the lock file needs 8.4.1+; CI runs 8.4 and 8.5; Sail runs 8.5). MySQL 8.4, Redis (queues and cache) and Horizon (runs the queue workers) are in use through Sail. sabre/vobject reads the calendar feeds. Check `composer.json` before assuming a package is installed.
 
 ## Commands and data
 - On the host: `php artisan test`, `vendor/bin/phpcs`, `vendor/bin/pint --test`, `composer audit` (developers also `vendor/bin/pint`).

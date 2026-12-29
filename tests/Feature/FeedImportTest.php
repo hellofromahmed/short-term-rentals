@@ -10,6 +10,7 @@ use App\Models\Booking;
 use App\Models\Conflict;
 use App\Models\Feed;
 use App\Models\Property;
+use ArrayObject;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Database\QueryException;
@@ -650,6 +651,7 @@ class FeedImportTest extends TestCase
         ]);
         $this->fillPast($feed, 10000);
         $before = DB::table('conflicts')->where('id', '!=', $resolved->id)->orderBy('id')->get()->all();
+        $deletes = $this->recordConflictDeletes();
 
         $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
 
@@ -660,6 +662,52 @@ class FeedImportTest extends TestCase
         $this->assertModelMissing($resolvedOnly);
         $this->assertModelExists($otherLast);
         $this->assertSame(10000 + 1, $feed->bookings()->count());
+        // The resolved conflict went by the cascade.
+        $this->assertSame([], $deletes->getArrayCopy());
+    }
+
+    public function test_removing_bookings_without_conflicts_sends_no_delete_to_conflicts(): void
+    {
+        $feed = $this->feed();
+        $oldest = $this->booking($feed, 'oldest@example.test', '2025-01-01', '2025-01-03');
+        $this->fillPast($feed, 10000);
+        $deletes = $this->recordConflictDeletes();
+
+        $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
+
+        $this->assertModelMissing($oldest);
+        $this->assertSame([], $deletes->getArrayCopy());
+    }
+
+    #[DataProvider('sidesOfARemovedBooking')]
+    public function test_the_cascade_removes_the_resolved_conflicts_of_a_removed_booking(bool $storedFirst): void
+    {
+        $feed = $this->feed();
+        $other = Feed::factory()->create(['property_id' => $feed->property_id]);
+        $partner = $storedFirst ? null : $this->booking($other, 'x@example.test', '2027-02-01', '2027-02-03');
+        $removed = $this->booking($feed, 'removed@example.test', '2025-01-01', '2025-01-03');
+        $partner ??= $this->booking($other, 'x@example.test', '2027-02-01', '2027-02-03');
+        $this->resolvedConflicts($removed, [$partner->id]);
+        $this->fillPast($feed, 10000);
+        $deletes = $this->recordConflictDeletes();
+
+        $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
+
+        $this->assertModelMissing($removed);
+        $this->assertModelExists($partner);
+        $this->assertSame(0, Conflict::count());
+        $this->assertSame([], $deletes->getArrayCopy());
+    }
+
+    /**
+     * @return array<string, array{bool}> whether the removed booking is `booking_a_id`
+     */
+    public static function sidesOfARemovedBooking(): array
+    {
+        return [
+            'booking a' => [true],
+            'booking b' => [false],
+        ];
     }
 
     public function test_a_backlog_is_removed_over_several_imports_and_then_nothing_changes(): void
@@ -694,6 +742,7 @@ class FeedImportTest extends TestCase
         $this->resolvedConflicts($large, array_slice($partners, 0, 20001));
         $this->fillPast($feed, 10000);
         $contents = self::calendar(self::stay('new@example.test', '20270401', '20270402'));
+        $deletes = $this->recordConflictDeletes();
 
         $this->import($feed, $contents);
 
@@ -710,6 +759,15 @@ class FeedImportTest extends TestCase
         $this->assertSame(0, Conflict::count());
         $this->assertSame(10000 + 1, $feed->bookings()->count());
         $this->assertSame(20001, $other->bookings()->count());
+        // Only the large booking's partial clear deletes conflicts itself, and by primary key.
+        $this->assertNotEmpty($deletes->getArrayCopy());
+
+        foreach ($deletes as $sql) {
+            $this->assertMatchesRegularExpression(
+                '/\Adelete from [`"]conflicts[`"] where [`"]conflicts[`"]\.[`"]id[`"] in \(/',
+                $sql,
+            );
+        }
     }
 
     /**
@@ -1033,6 +1091,21 @@ class FeedImportTest extends TestCase
         foreach (array_chunk($rows, 500) as $chunk) {
             Conflict::query()->insert($chunk);
         }
+    }
+
+    /**
+     * @return ArrayObject<int, string> every delete sent to `conflicts` from now on
+     */
+    private function recordConflictDeletes(): ArrayObject
+    {
+        $deletes = new ArrayObject([]);
+        DB::listen(function (QueryExecuted $query) use ($deletes): void {
+            if (preg_match('/\Adelete from [`"]conflicts[`"]/', $query->sql)) {
+                $deletes[] = $query->sql;
+            }
+        });
+
+        return $deletes;
     }
 
     /**
