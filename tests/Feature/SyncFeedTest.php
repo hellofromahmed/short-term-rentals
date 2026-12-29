@@ -73,14 +73,14 @@ class SyncFeedTest extends TestCase
 
         $stored = DB::table('jobs')->value('payload');
         $payload = json_decode($stored, true);
-        preg_match('/--timeout=(\d+)/', file_get_contents(base_path('compose.yaml')), $worker);
+        $worker = config('horizon.defaults.sync.timeout');
         $this->assertSame(3, $payload['maxTries']);
         $this->assertSame('60,300', $payload['backoff']);
         $this->assertSame(55, $payload['timeout']);
         $this->assertTrue($payload['failOnTimeout']);
-        $this->assertLessThan((int) $worker[1], $payload['timeout']);
-        $this->assertLessThan(config('queue.connections.redis.retry_after'), (int) $worker[1]);
-        $this->assertLessThan(config('queue.connections.database.retry_after'), (int) $worker[1]);
+        $this->assertLessThan($worker, $payload['timeout']);
+        $this->assertLessThan(config('queue.connections.redis.retry_after'), $worker);
+        $this->assertLessThan(config('queue.connections.database.retry_after'), $worker);
         $this->assertStringNotContainsString('url-marker', $stored);
         $this->assertStringNotContainsString('App\\\\Models', $stored);
     }
@@ -267,7 +267,7 @@ class SyncFeedTest extends TestCase
         $this->work();
         $this->assertNotNull($other->fresh()->last_synced_at);
         // The conflict detection that the successful sync queued.
-        $this->work();
+        $this->work('conflicts');
         // Still waiting for its retry, so a second request adds nothing.
         SyncFeed::dispatch($feed->id);
         $this->assertDatabaseCount('jobs', 1);
@@ -383,9 +383,9 @@ class SyncFeedTest extends TestCase
         $this->assertStringNotContainsString('-marker', implode("\n", $this->logged));
     }
 
-    private function work(): void
+    private function work(string $queue = 'default'): void
     {
-        $this->artisan('queue:work', ['--once' => true, '--sleep' => 0])->assertSuccessful();
+        $this->artisan('queue:work', ['--once' => true, '--sleep' => 0, '--queue' => $queue])->assertSuccessful();
     }
 
     private function feed(string $url = self::URL): Feed

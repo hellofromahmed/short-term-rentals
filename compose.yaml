@@ -27,7 +27,8 @@ services:
     queue:
         image: 'sail-8.5/app'
         pull_policy: never
-        command: 'php -d memory_limit=128M -d zend.exception_ignore_args=1 artisan queue:work redis --tries=3 --timeout=60 --memory=96'
+        # Workers, timeouts and memory are set in config/horizon.php.
+        command: 'php -d memory_limit=128M -d zend.exception_ignore_args=1 artisan horizon'
         init: true
         restart: unless-stopped
         stop_grace_period: 60s

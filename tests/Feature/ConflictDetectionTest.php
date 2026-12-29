@@ -508,12 +508,12 @@ class ConflictDetectionTest extends TestCase
         DetectConflicts::dispatch($this->property->id);
 
         $payload = json_decode(DB::table('jobs')->value('payload'), true);
-        preg_match('/--timeout=(\d+)/', file_get_contents(base_path('compose.yaml')), $worker);
+        $worker = config('horizon.defaults.conflicts.timeout');
         $this->assertSame(3, $payload['maxTries']);
         $this->assertSame('10,60', $payload['backoff']);
         $this->assertSame(50, $payload['timeout']);
         $this->assertTrue($payload['failOnTimeout']);
-        $this->assertLessThan((int) $worker[1], $payload['timeout']);
+        $this->assertLessThan($worker, $payload['timeout']);
         $uniqueFor = (new ReflectionClass(DetectConflicts::class))->getAttributes(UniqueFor::class)[0];
         $this->assertSame([900], $uniqueFor->getArguments());
     }
@@ -535,7 +535,7 @@ class ConflictDetectionTest extends TestCase
                 $queuedWhileProcessing = DB::table('jobs')->count() === 2;
             }
         });
-        $this->artisan('queue:work', ['--once' => true, '--sleep' => 0])->assertSuccessful();
+        $this->artisan('queue:work', ['--once' => true, '--sleep' => 0, '--queue' => 'conflicts'])->assertSuccessful();
 
         $this->assertTrue($queuedWhileProcessing);
         $this->assertDatabaseCount('jobs', 1);

@@ -8,6 +8,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Queue\Attributes\Backoff;
 use Illuminate\Queue\Attributes\FailOnTimeout;
+use Illuminate\Queue\Attributes\Queue;
 use Illuminate\Queue\Attributes\Timeout;
 use Illuminate\Queue\Attributes\Tries;
 use Illuminate\Queue\Attributes\UniqueFor;
@@ -19,6 +20,7 @@ use Illuminate\Support\Facades\DB;
  *
  * A run that is lost or given up is made good by the next successful sync of the property.
  */
+#[Queue('conflicts')]
 #[Tries(3)]
 #[Backoff([10, 60])]
 #[Timeout(50)]

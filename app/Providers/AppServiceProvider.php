@@ -2,12 +2,18 @@
 
 namespace App\Providers;
 
+use Illuminate\Http\Request;
 use Illuminate\Queue\Events\WorkerStarting;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\ServiceProvider;
+use Laravel\Horizon\Horizon;
+use Laravel\Horizon\WorkerCommandString;
 
 class AppServiceProvider extends ServiceProvider
 {
+    /** The dashboard answers to these names only. An IPv6 host is written in brackets. */
+    private const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
+
     /**
      * Register any application services.
      */
@@ -22,6 +28,8 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->hideTraceArgumentsInQueueWorkers();
+        $this->limitHorizonWorkers();
+        $this->restrictHorizonDashboard();
     }
 
     /**
@@ -34,5 +42,26 @@ class AppServiceProvider extends ServiceProvider
         Event::listen(WorkerStarting::class, function (): void {
             ini_set('zend.exception_ignore_args', '1');
         });
+    }
+
+    /**
+     * PHP `-d` flags given to `artisan horizon` do not reach the workers it starts, so they are
+     * added to the command Horizon starts each worker with.
+     */
+    private function limitHorizonWorkers(): void
+    {
+        WorkerCommandString::$command = 'exec @php -d memory_limit=128M -d zend.exception_ignore_args=1 '
+            .'artisan horizon:work';
+    }
+
+    /**
+     * There are no accounts, so the dashboard is for local use only. The host check stops a web page
+     * from reaching it through a name it points at this machine (DNS rebinding). It is not
+     * authentication: any client that can reach the port can send any host.
+     */
+    private function restrictHorizonDashboard(): void
+    {
+        Horizon::auth(fn (Request $request): bool => $this->app->environment('local')
+            && in_array($request->getHost(), self::LOCAL_HOSTS, true));
     }
 }
