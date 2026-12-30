@@ -9,6 +9,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Queue\Attributes\Backoff;
 use Illuminate\Queue\Attributes\FailOnTimeout;
+use Illuminate\Queue\Attributes\Queue;
 use Illuminate\Queue\Attributes\Timeout;
 use Illuminate\Queue\Attributes\Tries;
 use Illuminate\Queue\Attributes\UniqueFor;
@@ -24,6 +25,7 @@ use Throwable;
  * property for an hour, so an address that is always refused is not tried all day, and is then made
  * good by `conflict:notify`.
  */
+#[Queue('conflicts')]
 #[Tries(3)]
 #[Backoff([60, 300])]
 #[Timeout(30)]

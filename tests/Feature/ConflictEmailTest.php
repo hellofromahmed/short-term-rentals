@@ -364,7 +364,8 @@ class ConflictEmailTest extends TestCase
 
         foreach ([0, 60, 300] as $seconds) {
             $this->travel($seconds)->seconds();
-            $this->artisan('queue:work', ['--once' => true, '--sleep' => 0])->assertSuccessful();
+            $this->artisan('queue:work', ['--once' => true, '--sleep' => 0, '--queue' => 'conflicts'])
+                ->assertSuccessful();
         }
 
         $this->assertNull($conflict->fresh()->notified_at);
@@ -546,12 +547,12 @@ class ConflictEmailTest extends TestCase
         SendConflictEmail::dispatch($this->property->id);
 
         $payload = json_decode(DB::table('jobs')->value('payload'), true);
-        preg_match('/--timeout=(\d+)/', file_get_contents(base_path('compose.yaml')), $worker);
+        $worker = config('horizon.defaults.conflicts.timeout');
         $this->assertSame(3, $payload['maxTries']);
         $this->assertSame('60,300', $payload['backoff']);
         $this->assertSame(30, $payload['timeout']);
         $this->assertTrue($payload['failOnTimeout']);
-        $this->assertLessThan((int) $worker[1], $payload['timeout']);
+        $this->assertLessThan($worker, $payload['timeout']);
         $this->assertSame(10, config('mail.mailers.smtp.timeout'));
         $this->assertSame(90, config('queue.connections.redis.retry_after'));
         $uniqueFor = (new ReflectionClass(SendConflictEmail::class))->getAttributes(UniqueFor::class)[0];
@@ -754,7 +755,8 @@ class ConflictEmailTest extends TestCase
 
         foreach ([0, 60, 300] as $seconds) {
             $this->travel($seconds)->seconds();
-            $this->artisan('queue:work', ['--once' => true, '--sleep' => 0])->assertSuccessful();
+            $this->artisan('queue:work', ['--once' => true, '--sleep' => 0, '--queue' => 'conflicts'])
+                ->assertSuccessful();
         }
 
         $this->assertSame(7, $updates);

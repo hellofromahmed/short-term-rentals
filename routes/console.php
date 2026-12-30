@@ -27,5 +27,9 @@ if ($syncCron === null) {
 // good by the next one, because unsent conflicts stay unsent.
 Schedule::command('conflict:notify')->everyFiveMinutes()->withoutOverlapping(5);
 
+// The figures behind the metrics pages of the Horizon dashboard. The overlap lock also means that,
+// while Redis is down, the run stops before the command starts and no stack trace is logged.
+Schedule::command('horizon:snapshot')->everyFiveMinutes()->withoutOverlapping(5);
+
 // Hourly, because a local machine is often asleep at any fixed time of day.
 Schedule::command('queue:prune-failed --hours=168')->hourly();

@@ -1,6 +1,7 @@
 <?php
 
 use App\Console\LinkHidingExceptionHandler;
+use App\Exceptions\RedisConnectionFailureReporter;
 use App\Http\ApiErrors;
 use App\Http\Middleware\AuthenticateApiToken;
 use Illuminate\Contracts\Debug\ExceptionHandler;
@@ -24,6 +25,12 @@ $app = Application::configure(basePath: dirname(__DIR__))
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request) => $request->is('api/*') || $request->expectsJson(),
+        );
+
+        // This one is first: the one in ApiErrors stops at every API error, so a Redis outage
+        // would log a line for every API request.
+        $exceptions->report(
+            fn (Throwable $exception) => app(RedisConnectionFailureReporter::class)->report($exception),
         );
 
         ApiErrors::register($exceptions);

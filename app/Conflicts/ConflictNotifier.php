@@ -325,8 +325,9 @@ class ConflictNotifier
      * told. A pair re-opened in that time has a newer `updated_at` and stays unsent too, unless it
      * took over an older one, and so does a pause that began in that time.
      *
-     * A pair recreated in that time has a new row, which is not marked and so is sent once more.
-     * That needs detection to run during a send, so more than one worker.
+     * A pair recreated in that time would have a new row, which is not marked and so would be sent
+     * once more. That needs detection to run during a send. It cannot, because both run on the
+     * `conflicts` queue, which has exactly one worker process (`config/horizon.php`).
      *
      * @param  list<int>  $ids
      */

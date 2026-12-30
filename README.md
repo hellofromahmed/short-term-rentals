@@ -6,7 +6,7 @@ A host who lists one property on several sites can get double-booked. This app i
 
 ## Run it locally
 
-[Laravel Sail](https://laravel.com/docs/sail) runs the app, MySQL 8.4, Redis, a queue worker and a scheduler in Docker. You need Docker with Compose, plus PHP 8.4.1+ and Composer on your machine for the first install. On Windows, run everything inside WSL2.
+[Laravel Sail](https://laravel.com/docs/sail) runs the app, MySQL 8.4, Redis, [Laravel Horizon](https://laravel.com/docs/horizon) for the queue workers and a scheduler in Docker. You need Docker with Compose, plus PHP 8.4.1+ and Composer on your machine for the first install. On Windows, run everything inside WSL2.
 
 This setup is for local development only. Ports are published on `127.0.0.1`, and the database credentials in `.env.example` are throwaway values. Never expose it with `sail share`.
 
@@ -23,7 +23,7 @@ vendor/bin/sail artisan migrate
 
 The app is then on http://localhost:8000, and the local inbox for its email on http://localhost:8025. After that, `vendor/bin/sail up -d` starts everything and `vendor/bin/sail stop` stops it. `vendor/bin/sail logs queue` shows the worker output.
 
-The worker runs `queue:work`, which keeps the app loaded. After changing code, run `vendor/bin/sail restart queue`, or the worker keeps running the old version. After changing `.env`, run `vendor/bin/sail restart queue scheduler`. A change to `compose.yaml` needs `vendor/bin/sail up -d`, because `restart` does not apply it.
+The `queue` service runs Horizon, whose workers keep the app loaded. After changing code, run `vendor/bin/sail restart queue`, or they keep running the old version. After changing `.env`, run `vendor/bin/sail restart queue scheduler`. A change to `compose.yaml` needs `vendor/bin/sail up -d`, because `restart` does not apply it.
 
 All services come back by themselves after Docker or the computer restarts. `vendor/bin/sail stop` is the off switch: what you stopped stays off until the next `vendor/bin/sail up -d`. This needs Docker itself to start at boot; if it does not, start Docker and, should the services not return, run `vendor/bin/sail up -d`.
 
@@ -37,6 +37,17 @@ The old `storage/logs/laravel.log` is left in place; delete it when you no longe
 
 After updating the code, also run `vendor/bin/sail artisan migrate` and `vendor/bin/sail restart queue scheduler`. Until new columns exist, `conflict:notify` fails.
 
+#### Upgrading to Horizon
+
+Install the new packages before anything restarts the worker, or the `queue` service keeps restarting until they are there:
+
+```bash
+vendor/bin/sail composer install
+vendor/bin/sail up -d                  # recreates the queue service, which now runs Horizon
+```
+
+Do not `queue:retry` conflict jobs (`DetectConflicts`, `SendConflictEmail`) that failed before the upgrade: they would run on the `default` queue, beside the `conflicts` worker.
+
 ### Turning on conflict emails in an existing checkout
 
 Do this in order, before you give any property an address:
@@ -45,6 +56,27 @@ Do this in order, before you give any property an address:
 2. Run `vendor/bin/sail up -d` (it adds the `mailpit` service), `vendor/bin/sail artisan migrate` and `vendor/bin/sail restart queue scheduler`.
 3. Check that `vendor/bin/sail artisan config:show mail.default` says `smtp`.
 4. Only then set addresses with `property:email`.
+
+### Queue workers and the Horizon dashboard
+
+Horizon runs two groups of workers, set in `config/horizon.php`:
+
+| Queue | Processes | Jobs |
+|---|---|---|
+| `default` | 3 | feed syncs |
+| `conflicts` | 1 | conflict detection and conflict emails |
+
+The single `conflicts` process means a property is never checked while an email is being sent, which could send a conflict twice. The price is that a slow mail server delays the checks.
+
+The dashboard is at http://localhost:8000/horizon. It shows the workers, the waiting and finished jobs and the failed jobs, which you can retry there.
+
+- There is no login. It answers only when `APP_ENV=local` **and** you open it as `localhost`, `127.0.0.1` or `[::1]`; every other request gets 403. This stops a web page from reaching it under a name of its own, but it is **not authentication**: anything that can reach the port can view and retry jobs. So it does not work from another device or on a hosted server.
+- A retry from the dashboard leaves the job's row in `vendor/bin/sail artisan queue:failed`. `vendor/bin/sail artisan queue:retry` removes that row, but the dashboard keeps its own entry. The two lists can differ for up to 7 days, and a job can be retried twice, which is safe: running a job again changes nothing that is already done.
+- Horizon keeps job payloads and exception text in Redis for up to 7 days. Jobs carry only IDs.
+- The dashboard page loads a font stylesheet from `fonts.bunny.net`.
+- The scheduler records figures for its metrics pages every 5 minutes.
+
+While Redis cannot be reached, the log gets one line a minute that says so, not one for every failed attempt. Workers and syncs carry on by themselves once it is back.
 
 ### Front-end assets (optional)
 
@@ -141,7 +173,7 @@ vendor/bin/sail artisan property:email 1 host@example.com           # 1 is the p
 
 Use only fake addresses locally. No command prints an address back, so if you mistype one, run the command again. An address cannot be removed yet. Write `--email=host@example.com` with the `=`; a bare `--email` counts as leaving it out.
 
-- Every 5 minutes the scheduler runs `conflict:notify`, and the queue worker sends one email per property with all the conflicts that are waiting, at most once an [hour](#one-email-an-hour). Read it in the local inbox, http://localhost:8025.
+- Every 5 minutes the scheduler runs `conflict:notify`, and a queue worker sends one email per property with all the conflicts that are waiting, at most once an [hour](#one-email-an-hour). Read it in the local inbox, http://localhost:8025.
 - A new conflict first waits 30 minutes, so that the other calendar is read again and a false alarm can disappear. This does not cover how long another booking site takes to refresh its own calendar, which can be hours.
 - To change the wait, set `CONFLICT_NOTIFY_AFTER_MINUTES` in `.env` and run `vendor/bin/sail restart queue scheduler`. Keep it longer than `FEED_SYNC_INTERVAL`.
 - An email lists the 50 earliest conflicts and summarises the rest per pair of calendars. A calendar's number is its feed ID in `feed:list`.
@@ -209,7 +241,7 @@ The limit does not preserve history against a broken or hostile calendar: one th
 
 ### Scheduled syncing
 
-While the stack is running, the `scheduler` service asks the queue worker to sync every feed every 15 minutes. It downloads nothing itself; the jobs are those of [queued syncing](#queued-syncing). A feed that keeps failing is tried again each time; it is not paused.
+While the stack is running, the `scheduler` service asks the queue workers to sync every feed every 15 minutes. It downloads nothing itself; the jobs are those of [queued syncing](#queued-syncing). A feed that keeps failing is tried again each time; it is not paused.
 
 To change the interval, set `FEED_SYNC_INTERVAL` in `.env` to a number of minutes (5, 6, 10, 12, 15, 20, 30 or 60) and run `vendor/bin/sail restart queue scheduler`. Any other value syncs every 15 minutes and logs a warning on each run. `vendor/bin/sail artisan schedule:list` shows the schedule.
 
@@ -223,12 +255,12 @@ To change the interval, set `FEED_SYNC_INTERVAL` in `.env` to a number of minute
 vendor/bin/sail artisan feed:sync --queue            # or: feed:sync 1 --queue
 ```
 
-This downloads nothing itself. It requests one job per feed and the queue worker runs them. A feed has at most one job waiting, retrying or running, so asking again adds nothing for that feed. `vendor/bin/sail logs queue` shows the worker output.
+This downloads nothing itself. It requests one job per feed and the queue workers run them, up to 3 at a time. A feed has at most one job waiting, retrying or running, so asking again adds nothing for that feed. `vendor/bin/sail logs queue` shows the worker output.
 
 - A failure that may pass (network, DNS, database or unexpected error, HTTP status 408, 429 or 5xx) is tried 3 times, waiting 1 minute and then 5 minutes. Other feeds sync in the meantime.
 - A failure that will not pass by itself (refused address or redirect, other status, oversized or encoded response, a calendar that cannot be read) is not retried.
-- A job that runs for 55 seconds is stopped and not retried. "The sync took too long or the worker stopped." is stored on the feed, and the worker container restarts and carries on with the next job.
-- If the worker dies in the middle of a job, for example because its container is killed, the job runs again after 90 seconds and is given up after 3 tries. Run `vendor/bin/sail up -d` if you killed the container yourself.
+- A job that runs for 55 seconds is stopped and not retried. "The sync took too long or the worker stopped." is stored on the feed, and Horizon replaces that worker process.
+- If a worker dies in the middle of a job, for example because its container is killed, the job runs again after 90 seconds and is given up after 3 tries. Run `vendor/bin/sail up -d` if you killed the container yourself.
 - The reason for the last failure is stored on the feed, and a job that was given up is listed by `vendor/bin/sail artisan queue:failed`.
 
 Limits:

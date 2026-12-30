@@ -54,6 +54,13 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 - Over SMTP, a mail server that is not local gets the email only over TLS (STARTTLS or implicit) with certificate and host name checks, whatever `MAIL_URL` says; with the checks off, nothing is sent. Local is exactly `127.0.0.1`, `localhost` or `[::1]`, plus `mailpit` in the `local` and `testing` environments. No exceptions for a server without TLS or with a self-signed certificate.
 - That rule is applied where the conflict email is sent, so any new mail path must apply it. Non-SMTP transports are not checked; revisit when a mail provider is added.
 
+## Queue rules
+- Horizon runs the workers. `default` (feed syncs) has exactly 3 processes; `conflicts` (detection and conflict email) has exactly 1, so detection never runs during a send. A slow mail server therefore delays detection.
+- Every job timeout is below the worker's 60 seconds, which is below `retry_after` (90).
+- Accepted: the same feed synced twice side by side (a backlog of over 900 seconds, or a retry) is serialised by the feed row lock, but the older download can be applied last, until the next sync.
+- The dashboard has no login: it answers only with `APP_ENV=local` and the host `localhost`, `127.0.0.1` or `[::1]`. This is not authentication. It loads a stylesheet from `fonts.bunny.net`.
+- While Redis cannot be reached, its connection failures are logged as one line a minute. Other Redis errors are reported as usual.
+
 ## API rules
 - One bearer token (`API_TOKEN`, at least 32 characters) protects every route under `/api`; there are no accounts. It may delete properties and feeds permanently and set the host's email address.
 - 60 requests a minute per IP address, counted before the token is checked.
