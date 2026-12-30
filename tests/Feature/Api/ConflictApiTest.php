@@ -92,6 +92,20 @@ class ConflictApiTest extends ApiTestCase
         $this->assertSame(array_values($mine), $this->ids("{$url}?status=all"));
     }
 
+    public function test_open_is_judged_by_the_date_of_a_property_behind_utc(): void
+    {
+        $property = Property::factory()->create(['timezone' => 'America/Los_Angeles']);
+        // Still 10 June in Los Angeles.
+        $this->travelTo(CarbonImmutable::parse('2026-06-11 03:00:00', 'UTC'));
+        $ended = ['starts_on' => '2026-06-01', 'ends_on' => '2026-06-10'];
+        $tomorrow = ['starts_on' => '2026-06-01', 'ends_on' => '2026-06-11'];
+        $open = $this->conflict($property, $tomorrow, $tomorrow);
+        $this->conflict($property, $ended);
+        $this->conflict($property, [], $ended);
+
+        $this->assertSame([$open->id], $this->ids("api/properties/{$property->id}/conflicts"));
+    }
+
     public function test_pages_by_id_and_links_keep_only_the_status(): void
     {
         $property = Property::factory()->create();
