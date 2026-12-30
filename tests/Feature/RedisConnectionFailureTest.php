@@ -8,6 +8,7 @@ use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Route;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Tests\TestCase;
@@ -106,6 +107,20 @@ class RedisConnectionFailureTest extends TestCase
         Cache::shouldReceive('store')->with('file')->andThrow(new RuntimeException('The disk is full.'));
 
         report(self::redisException('Connection refused'));
+
+        $this->assertCount(1, $this->logged);
+        $this->assertSame(RedisConnectionFailureReporter::MESSAGE, $this->logged[0]->message);
+    }
+
+    public function test_api_requests_during_an_outage_add_no_lines_of_their_own(): void
+    {
+        Route::get('api/redis-outage', fn () => throw self::redisException('Connection refused'));
+
+        foreach (range(1, 2) as $attempt) {
+            $this->getJson('api/redis-outage')
+                ->assertInternalServerError()
+                ->assertExactJson(['message' => 'Server Error']);
+        }
 
         $this->assertCount(1, $this->logged);
         $this->assertSame(RedisConnectionFailureReporter::MESSAGE, $this->logged[0]->message);

@@ -61,6 +61,12 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 - The dashboard has no login: it answers only with `APP_ENV=local` and the host `localhost`, `127.0.0.1` or `[::1]`. This is not authentication. It loads a stylesheet from `fonts.bunny.net`.
 - While Redis cannot be reached, its connection failures are logged as one line a minute. Other Redis errors are reported as usual.
 
+## API rules
+- One bearer token (`API_TOKEN`, at least 32 characters) protects every route under `/api`; there are no accounts. It may delete properties and feeds permanently and set the host's email address.
+- 60 requests a minute per IP address, counted before the token is checked.
+- No response holds a feed link, its hash, a booking UID or an email address. Errors have fixed messages, and the log gets only the exception class, file and line.
+- A feed link is read from the request body only. No other origin is allowed (CORS).
+
 ## Import rules
 
 ### A broken feed changes nothing

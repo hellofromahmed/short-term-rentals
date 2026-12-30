@@ -2,9 +2,11 @@
 
 namespace App\Providers;
 
+use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Queue\Events\WorkerStarting;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Laravel\Horizon\Horizon;
 use Laravel\Horizon\WorkerCommandString;
@@ -30,6 +32,15 @@ class AppServiceProvider extends ServiceProvider
         $this->hideTraceArgumentsInQueueWorkers();
         $this->limitHorizonWorkers();
         $this->restrictHorizonDashboard();
+        $this->limitApiRequests();
+    }
+
+    /**
+     * Per address, and counted before the token is checked, which slows guessing.
+     */
+    private function limitApiRequests(): void
+    {
+        RateLimiter::for('api', fn (Request $request): Limit => Limit::perMinute(60)->by($request->ip()));
     }
 
     /**

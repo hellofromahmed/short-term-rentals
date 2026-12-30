@@ -3,6 +3,7 @@
 namespace App\Console\Commands\Concerns;
 
 use App\Ical\FeedFetcher;
+use App\Rules\FeedLinkRules;
 use Illuminate\Support\Facades\Validator;
 use Symfony\Component\Console\Exception\MissingInputException;
 
@@ -33,15 +34,7 @@ trait ReadsFeedInput
             $url = '';
         }
 
-        $validator = Validator::make(
-            ['url' => $url],
-            ['url' => ['required', 'string', 'url:http,https', 'max:2048']],
-            [
-                'url.required' => 'No feed URL given.',
-                'url.url' => 'The feed URL must be an http:// or https:// URL.',
-                'url.max' => 'The feed URL must be at most 2048 characters.',
-            ],
-        );
+        $validator = Validator::make(['url' => $url], ['url' => FeedLinkRules::rules()], FeedLinkRules::messages());
 
         if ($validator->fails()) {
             $this->error($validator->errors()->first());

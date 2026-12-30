@@ -2,7 +2,7 @@
 
 A host who lists one property on several sites can get double-booked. This app imports the iCal feeds, detects overlapping bookings and emails the host. It is built with Laravel and queues. See [PLAN.md](PLAN.md) for the scope.
 
-**Status:** early development. You can add properties, manage their feeds and import the bookings by command. Feeds are synced on a schedule. Overlapping bookings are detected after a sync, and the host is emailed about new ones. Email goes to a local fake inbox only.
+**Status:** early development. You can add properties and manage their feeds by command or through a [JSON API](#json-api), and import the bookings by command. Feeds are synced on a schedule. Overlapping bookings are detected after a sync, and the host is emailed about new ones. Email goes to a local fake inbox only.
 
 ## Run it locally
 
@@ -274,6 +274,44 @@ Limits:
 - A feed larger than 1 MiB is refused.
 - A feed can hold up to 4,000 upcoming bookings (see [above](#a-feed-over-the-booking-limit)).
 - A property with more than 10,000 upcoming bookings is not searched for new overlaps. A warning is logged, the host is emailed about it, and conflicts that no longer hold are still resolved.
+
+## JSON API
+
+The API manages properties and feeds. Every request needs one token, and whoever holds it can read, change and delete everything, including where conflict emails go. Make one and put it in `.env` as `API_TOKEN`:
+
+```bash
+openssl rand -hex 32
+```
+
+While `API_TOKEN` is empty or shorter than 32 characters, every request is refused. To revoke a token, replace it.
+
+Send it as a bearer token. The command below reads it from a variable, so it does not end up in your shell history:
+
+```bash
+read -rs API_TOKEN                                   # paste the token
+curl -H "Authorization: Bearer $API_TOKEN" -H 'Accept: application/json' http://localhost:8000/api/properties
+```
+
+| Method and path | Does | Body fields |
+|---|---|---|
+| `GET /api/properties` | list | |
+| `POST /api/properties` | create | `name`, `timezone`, `email` (optional) |
+| `GET /api/properties/{id}` | show | |
+| `PATCH /api/properties/{id}` | change | any of `name`, `timezone`, `email` |
+| `DELETE /api/properties/{id}` | delete | |
+| `GET /api/properties/{id}/feeds` | list its feeds | |
+| `POST /api/properties/{id}/feeds` | add a feed | `url` |
+| `GET /api/feeds/{id}` | show | |
+| `PATCH /api/feeds/{id}` | replace the link | `url` |
+| `DELETE /api/feeds/{id}` | delete | |
+
+- **A feed link is a secret. Send it in the request body only**, never in the query string, which ends up in access logs. A `url` in the query string is ignored. No response holds a link.
+- A response never holds a host's email address, only `has_email`.
+- `DELETE` is permanent and asks nothing. Deleting a property removes its feeds, bookings and conflicts; deleting a feed removes its bookings and their conflicts.
+- A new or changed link is downloaded at the next scheduled sync. A feed's `last_synced_at` and `last_error` say how that went.
+- Lists hold 50 entries a page; use `?page=2`.
+- One IP address may send 60 requests a minute, whatever the token.
+- Changing a property's timezone leaves the stored dates until the next successful sync.
 
 ## Checks
 

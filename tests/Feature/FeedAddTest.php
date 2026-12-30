@@ -133,6 +133,11 @@ class FeedAddTest extends TestCase
                 'https://calendar.example.test/url-marker/'.str_repeat('a', 2048),
                 'The feed URL must be at most 2048 characters.',
             ],
+            // The length is checked before the form.
+            'over 2048 characters and not a URL' => [
+                str_repeat('url-marker', 205),
+                'The feed URL must be at most 2048 characters.',
+            ],
         ];
     }
 
