@@ -352,7 +352,13 @@ vendor/bin/sail bin pint --test        # Laravel code style; drop --test to fix
 vendor/bin/sail composer audit         # known vulnerabilities in dependencies
 ```
 
-Tests use in-memory SQLite, whatever `DB_*` variables your shell exports. To run them on MySQL, export `TEST_DB_CONNECTION=mysql` in your shell (do not put it in `.env`). They erase the database they use: `testing`, or `TEST_DB_DATABASE`. Host, port and credentials still come from `DB_*`. The database must already exist, and Sail does not create it.
+Tests use in-memory SQLite, whatever `DB_*` variables your shell exports. Only `TEST_DB_CONNECTION=mysql` runs them on MySQL. For a run on the host, export it in your shell (do not put it in `.env`). Sail does not forward that export, so `vendor/bin/sail test` stays on SQLite. In Sail, pass it to the container:
+
+```bash
+vendor/bin/sail exec -u sail -e TEST_DB_CONNECTION=mysql laravel.test php artisan test
+```
+
+A MySQL run erases the database it uses: `testing`, or `TEST_DB_DATABASE`, never `DB_DATABASE`. Host, port and credentials still come from `DB_*`. The database must already exist and the `DB_USERNAME` user needs access to it. Sail's setup here does not create `testing`.
 
 GitHub Actions runs the tests, PHPCS and Pint on pull requests and pushes to `develop` and `trunk`.
 
