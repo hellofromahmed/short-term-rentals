@@ -597,10 +597,13 @@ class ConflictDetectionTest extends TestCase
         $note = 'The calendar has no events, so no bookings were cancelled.';
         $this->assertSame($note, $this->first->fresh()->last_error);
         $this->assertNotNull($this->first->fresh()->last_synced_at);
-        $this->assertCount(1, $this->logged);
+        $this->assertCount(2, $this->logged);
         $this->assertSame('Queuing conflict detection failed.', $this->logged[0]->message);
         $this->assertSame(['feed_id', 'exception', 'file', 'line'], array_keys($this->logged[0]->context));
         $this->assertStringNotContainsString('url-marker', var_export($this->logged[0]->context, true));
+        $this->assertSame('Feed sync finished.', $this->logged[1]->message);
+        $this->assertSame('imported', $this->logged[1]->context['result']);
+        $this->assertStringNotContainsString('url-marker', var_export($this->logged[1]->context, true));
     }
 
     public function test_the_next_sync_makes_good_a_failed_detection(): void

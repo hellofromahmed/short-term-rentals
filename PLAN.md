@@ -59,6 +59,8 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 - Every job timeout is below the worker's 60 seconds, which is below `retry_after` (90).
 - Accepted: the same feed synced twice side by side (a backlog of over 900 seconds, or a retry) is serialised by the feed row lock, but the older download can be applied last, until the next sync.
 - The dashboard has no login: it answers only with `APP_ENV=local` and the host `localhost`, `127.0.0.1` or `[::1]`. This is not authentication. It loads a stylesheet from `fonts.bunny.net`.
+- Each sync attempt that ends in the process logs one `Feed sync finished.` line: `feed_id`, `result` (`imported`, `failed`, `discarded`, `stopped`), `duration_ms` (null when stopped) and, when failed or discarded, `reason` (only a `FeedImportException` message). It holds no URL, host, UID or feed text. A `FeedImportException` is not reported with a trace.
+- Accepted: no line for a feed already gone when the job starts, or for a killed attempt followed by a successful one; a rare double line (timeout between the line and job completion); a timeout during clean-up logs `stopped` although the import is committed; a removed feed whose job times out logs `stopped`.
 - While Redis cannot be reached, its connection failures are logged as one line a minute. Other Redis errors are reported as usual.
 
 ## API rules

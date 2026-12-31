@@ -4,6 +4,7 @@ namespace App\Jobs;
 
 use App\Ical\FeedImportException;
 use App\Ical\FeedSynchronizer;
+use App\Ical\SyncOutcome;
 use App\Models\Feed;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -73,7 +74,7 @@ class SyncFeed implements ShouldBeUnique, ShouldQueue
 
     /**
      * Records why the job was given up, which the synchronizer cannot do after a timeout or a crash.
-     * A feed that no longer exists is left alone.
+     * A feed that no longer exists is left alone. It also logs an attempt that was stopped.
      */
     public function failed(?Throwable $exception): void
     {
@@ -90,6 +91,11 @@ class SyncFeed implements ShouldBeUnique, ShouldQueue
         } catch (Throwable $failure) {
             $this->logFailure('Saving the feed error failed.', $failure);
         }
+
+        // A timeout is one of these too. Any other failure was logged by the attempt itself.
+        if ($exception instanceof MaxAttemptsExceededException) {
+            SyncOutcome::Stopped->log($this->feedId, null);
+        }
     }
 
     /**
@@ -97,20 +103,29 @@ class SyncFeed implements ShouldBeUnique, ShouldQueue
      */
     private function sync(FeedSynchronizer $synchronizer): void
     {
-        $feed = Feed::query()->find($this->feedId);
+        $startedAt = hrtime(true);
 
-        if ($feed === null) {
-            return;
+        try {
+            $feed = Feed::query()->find($this->feedId);
+
+            if ($feed === null) {
+                return;
+            }
+
+            $this->limitLockWait();
+        } catch (Throwable $exception) {
+            // The synchronizer, which logs how an attempt ended, was not reached.
+            SyncOutcome::Failed->log($this->feedId, $startedAt, FeedImportException::UNEXPECTED_MESSAGE);
+
+            throw $exception;
         }
-
-        $this->limitLockWait();
 
         try {
             $synchronizer->sync($feed);
         } catch (FeedImportException $exception) {
-            // Removed, or given another link, while it was syncing: there is nothing to retry or
-            // report, because the failure belongs to a link the feed no longer has.
-            if (! Feed::query()->where('url_hash', $feed->url_hash)->whereKey($this->feedId)->exists()) {
+            // Removed, or given another link, while it was syncing: there is nothing to retry,
+            // because the failure belongs to a link the feed no longer has.
+            if ($exception->isDiscarded()) {
                 return;
             }
 
@@ -133,15 +148,19 @@ class SyncFeed implements ShouldBeUnique, ShouldQueue
     }
 
     /**
-     * Never the message or the object: either can hold the URL or feed text.
+     * Never the message or the object: either can hold the URL or feed text. Never throws.
      */
     private function logFailure(string $message, Throwable $exception): void
     {
-        Log::error($message, [
-            'feed_id' => $this->feedId,
-            'exception' => $exception::class,
-            'file' => $exception->getFile(),
-            'line' => $exception->getLine(),
-        ]);
+        try {
+            Log::error($message, [
+                'feed_id' => $this->feedId,
+                'exception' => $exception::class,
+                'file' => $exception->getFile(),
+                'line' => $exception->getLine(),
+            ]);
+        } catch (Throwable) {
+            // A log that cannot be written must not change what happens to the sync.
+        }
     }
 }

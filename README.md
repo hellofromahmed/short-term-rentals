@@ -245,7 +245,9 @@ While the stack is running, the `scheduler` service asks the queue workers to sy
 
 To change the interval, set `FEED_SYNC_INTERVAL` in `.env` to a number of minutes (5, 6, 10, 12, 15, 20, 30 or 60) and run `vendor/bin/sail restart queue scheduler`. Any other value syncs every 15 minutes and logs a warning on each run. `vendor/bin/sail artisan schedule:list` shows the schedule.
 
-- `vendor/bin/sail logs scheduler` shows only which scheduled commands ran. Sync results are in the worker output and on the feed.
+- `vendor/bin/sail logs scheduler` shows only which scheduled commands ran. Sync results are in the worker output, in the app log and on the feed.
+- Each sync, scheduled or by command, writes a `Feed sync finished.` line to the app log with `feed_id`, `result` and `duration_ms`. `result` is `imported`, `failed`, `discarded` (the feed was removed or its link replaced during the sync) or `stopped` (the job was given up after a timeout or too many attempts; `duration_ms` is null). `failed` and `discarded` lines also say why in `reason`. The line holds no link, host, event ID or calendar text.
+- A feed already gone when its job starts gets no line, nor does an attempt whose worker was killed if a later attempt succeeds. Rarely a sync gets a second, `stopped` line, or says `stopped` although its bookings were imported.
 - The app writes its log to `storage/logs/laravel-YYYY-MM-DD.log` and keeps 14 daily files (`LOG_DAILY_DAYS`). Container output (`sail logs`) is not rotated by this.
 - Failed jobs older than 7 days are deleted by an hourly task. The last error stays on the feed.
 

@@ -382,7 +382,8 @@ class FeedSyncTest extends TestCase
 
         $this->assertSame($message, $feed->fresh()->last_error);
         $this->assertStringNotContainsString('-marker', implode("\n", $this->logged));
-        $this->assertCount($failure === 'unexpected' ? 2 : 0, $this->logged);
+        $this->assertCount($failure === 'unexpected' ? 4 : 2, $this->logged);
+        $this->assertCount(2, preg_grep('/^Feed sync finished\. .*failed/s', $this->logged));
         app(ExceptionHandler::class)->assertNothingReported();
     }
 
@@ -435,8 +436,12 @@ class FeedSyncTest extends TestCase
             ->assertExitCode(1);
 
         $this->assertSame(1, Booking::count());
-        $this->assertCount(1, $this->logged);
-        $this->assertStringNotContainsString('url-marker', $this->logged[0]);
+        // The failed write, then how each of the two syncs ended.
+        $this->assertCount(3, $this->logged);
+        $this->assertStringStartsWith('Saving the feed error failed.', $this->logged[0]);
+        $this->assertStringStartsWith('Feed sync finished.', $this->logged[1]);
+        $this->assertStringStartsWith('Feed sync finished.', $this->logged[2]);
+        $this->assertStringNotContainsString('url-marker', implode("\n", $this->logged));
     }
 
     public function test_stores_the_failure_even_when_last_error_changed_after_the_feed_was_loaded(): void
@@ -508,7 +513,10 @@ class FeedSyncTest extends TestCase
             ->assertExitCode(1);
 
         $this->assertDatabaseCount('bookings', 0);
-        $this->assertSame([], $this->logged);
+        $this->assertCount(1, $this->logged);
+        $this->assertStringStartsWith('Feed sync finished.', $this->logged[0]);
+        $this->assertStringContainsString("'result' => 'discarded'", $this->logged[0]);
+        $this->assertStringNotContainsString('-marker', $this->logged[0]);
     }
 
     public function test_queue_option_requests_one_job_per_feed_and_downloads_nothing(): void

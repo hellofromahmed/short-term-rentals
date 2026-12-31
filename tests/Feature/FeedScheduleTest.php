@@ -109,7 +109,35 @@ class FeedScheduleTest extends TestCase
         $this->assertSame('daily', $example['LOG_STACK']);
         $this->assertArrayNotHasKey('LOG_DAILY_DAYS', $example);
         $this->assertSame('daily', config('logging.channels.daily.driver'));
-        $this->assertEquals(14, config('logging.channels.daily.max_files'));
+    }
+
+    public function test_14_daily_files_are_kept_when_nothing_else_is_configured(): void
+    {
+        $name = 'LOG_DAILY_DAYS';
+        $server = $_SERVER[$name] ?? null;
+        $env = $_ENV[$name] ?? null;
+        $process = getenv($name);
+
+        try {
+            unset($_SERVER[$name], $_ENV[$name]);
+            putenv($name);
+
+            $logging = require base_path('config/logging.php');
+        } finally {
+            if ($server !== null) {
+                $_SERVER[$name] = $server;
+            }
+
+            if ($env !== null) {
+                $_ENV[$name] = $env;
+            }
+
+            if ($process !== false) {
+                putenv("{$name}={$process}");
+            }
+        }
+
+        $this->assertSame(14, $logging['channels']['daily']['max_files']);
     }
 
     private function rebuildSchedule(string $minutes): void

@@ -12,6 +12,7 @@ use Throwable;
  * where errors are stripped of secrets, so it only ever throws a FeedImportException.
  * After a successful import it queues conflict detection for the property, before old bookings are
  * removed.
+ * Each call writes one line that says how it ended.
  *
  * On success the importer writes the feed row through its own instance, so refresh `$feed`.
  * Do not call it inside a transaction: the importer's retries need to own theirs.
@@ -28,6 +29,7 @@ class FeedSynchronizer
      */
     public function sync(Feed $feed): ImportResult
     {
+        $startedAt = hrtime(true);
         $failure = null;
 
         try {
@@ -50,8 +52,17 @@ class FeedSynchronizer
         if ($failure !== null) {
             $this->recordFailure($feed, $failure);
 
+            if ($this->wasRemovedOrRelinked($feed)) {
+                $failure->markDiscarded();
+            }
+
+            $outcome = $failure->isDiscarded() ? SyncOutcome::Discarded : SyncOutcome::Failed;
+            $outcome->log($feed->id, $startedAt, $failure->getMessage());
+
             throw $failure;
         }
+
+        SyncOutcome::Imported->log($feed->id, $startedAt);
 
         return $result;
     }
@@ -88,15 +99,33 @@ class FeedSynchronizer
     }
 
     /**
-     * Never the message or the object: either can hold the URL or feed text.
+     * If this cannot be checked, the sync counts as failed, so that it can still be retried.
+     */
+    private function wasRemovedOrRelinked(Feed $feed): bool
+    {
+        try {
+            return ! Feed::query()->where('url_hash', $feed->url_hash)->whereKey($feed->getKey())->exists();
+        } catch (Throwable $exception) {
+            $this->logFailure('Checking the feed link failed.', $feed, $exception);
+
+            return false;
+        }
+    }
+
+    /**
+     * Never the message or the object: either can hold the URL or feed text. Never throws.
      */
     private function logFailure(string $message, Feed $feed, Throwable $exception): void
     {
-        Log::error($message, [
-            'feed_id' => $feed->id,
-            'exception' => $exception::class,
-            'file' => $exception->getFile(),
-            'line' => $exception->getLine(),
-        ]);
+        try {
+            Log::error($message, [
+                'feed_id' => $feed->id,
+                'exception' => $exception::class,
+                'file' => $exception->getFile(),
+                'line' => $exception->getLine(),
+            ]);
+        } catch (Throwable) {
+            // A log that cannot be written must not change what happens to the sync.
+        }
     }
 }

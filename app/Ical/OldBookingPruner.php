@@ -60,7 +60,11 @@ class OldBookingPruner
                 $this->removeBatch($feedId, $propertyId, $urlHash, $syncedAt, $presentUids);
             });
         } catch (Throwable $exception) {
-            $this->logSkippedRun($feedId, $exception);
+            try {
+                $this->logSkippedRun($feedId, $exception);
+            } catch (Throwable) {
+                // A log that cannot be written must not fail the sync either.
+            }
         }
     }
 

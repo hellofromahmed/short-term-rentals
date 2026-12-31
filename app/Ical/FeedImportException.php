@@ -2,6 +2,7 @@
 
 namespace App\Ical;
 
+use Illuminate\Contracts\Debug\ShouldntReport;
 use RuntimeException;
 
 /**
@@ -9,8 +10,10 @@ use RuntimeException;
  *
  * Messages are defined by the app and safe to store in `feeds.last_error`. They never hold feed
  * content, a UID, SQL or a URL, and no previous exception is attached.
+ *
+ * It is not reported: the synchronizer logs how each sync attempt ended, with this message.
  */
-class FeedImportException extends RuntimeException
+class FeedImportException extends RuntimeException implements ShouldntReport
 {
     /**
      * What the code means for a retry. The default code, 0, means that the feed or its property
@@ -36,6 +39,19 @@ class FeedImportException extends RuntimeException
     public const REFUSED_DOWNLOAD = 4;
 
     public const UNEXPECTED_MESSAGE = 'The sync failed because of an unexpected error.';
+
+    private bool $discarded = false;
+
+    /** The feed was removed, or its link replaced, during the sync that failed. */
+    public function markDiscarded(): void
+    {
+        $this->discarded = true;
+    }
+
+    public function isDiscarded(): bool
+    {
+        return $this->discarded;
+    }
 
     public function isDatabaseFailure(): bool
     {
