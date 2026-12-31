@@ -8,6 +8,8 @@ use Illuminate\Foundation\Http\FormRequest;
 
 class StorePropertyRequest extends FormRequest
 {
+    use ReadsBodyOnly;
+
     /**
      * The address may be left out, but not sent as null or empty.
      *

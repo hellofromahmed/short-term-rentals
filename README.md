@@ -297,7 +297,7 @@ curl -H "Authorization: Bearer $API_TOKEN" -H 'Accept: application/json' http://
 | `GET /api/properties` | list | |
 | `POST /api/properties` | create | `name`, `timezone`, `email` (optional) |
 | `GET /api/properties/{id}` | show | |
-| `PATCH /api/properties/{id}` | change | any of `name`, `timezone`, `email` |
+| `PATCH /api/properties/{id}` | change | at least one of `name`, `timezone`, `email` |
 | `DELETE /api/properties/{id}` | delete | |
 | `GET /api/properties/{id}/feeds` | list its feeds | |
 | `POST /api/properties/{id}/feeds` | add a feed | `url` |
@@ -308,6 +308,8 @@ curl -H "Authorization: Bearer $API_TOKEN" -H 'Accept: application/json' http://
 | `DELETE /api/feeds/{id}` | delete | |
 
 - **A feed link is a secret. Send it in the request body only**, never in the query string, which ends up in access logs. A `url` in the query string is ignored. No response holds a link.
+- **Send property fields in the body too**, as JSON or urlencoded. They are ignored in the query string, so an email address does not end up in access logs.
+- A `PATCH` of a property returns 422 and changes nothing when its body cannot be read or holds none of `name`, `timezone` and `email`. A multipart body (`curl -F`) is always refused there, because a cut-off one would be applied as if it were complete.
 - A response never holds a host's email address, only `has_email`.
 - `DELETE` is permanent and asks nothing. Deleting a property removes its feeds, bookings and conflicts; deleting a feed removes its bookings and their conflicts.
 - A new or changed link is downloaded at the next scheduled sync. A feed's `last_synced_at` and `last_error` say how that went.

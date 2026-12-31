@@ -65,7 +65,8 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 - One bearer token (`API_TOKEN`, at least 32 characters) protects every route under `/api`; there are no accounts. It may delete properties and feeds permanently and set the host's email address.
 - 60 requests a minute per IP address, counted before the token is checked.
 - No response holds a feed link, its hash, a booking UID or an email address. Errors have fixed messages, and the log gets only the exception class, file and line.
-- A feed link is read from the request body only. No other origin is allowed (CORS).
+- A feed link and property fields are read from the request body only. No other origin is allowed (CORS).
+- A property change needs at least one of `name`, `timezone`, `email` in a JSON or urlencoded body. Multipart is refused there, because PHP applies a cut-off multipart body as if it were complete.
 - Lists hold 50 entries a page. Bookings are `upcoming` (default: not cancelled, ending after today in the property timezone) or `all`, ordered by start date then ID.
 - Conflicts are `open` (default: unresolved, neither stay cancelled or ended; the overlap is not checked again), `resolved` (`resolved_at` set) or `all`, ordered by ID.
 

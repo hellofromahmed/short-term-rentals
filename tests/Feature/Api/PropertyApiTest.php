@@ -5,6 +5,7 @@ namespace Tests\Feature\Api;
 use App\Models\Conflict;
 use App\Models\Property;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\DataProvider;
 
 class PropertyApiTest extends ApiTestCase
@@ -215,7 +216,7 @@ class PropertyApiTest extends ApiTestCase
         $this->assertStringNotContainsString('marker', $response->getContent());
     }
 
-    public function test_an_update_ignores_forged_fields(): void
+    public function test_an_update_refuses_forged_fields_alone(): void
     {
         [$property] = $this->emailedProperty();
         $before = (array) DB::table('properties')->where('id', $property->id)->first();
@@ -226,9 +227,129 @@ class PropertyApiTest extends ApiTestCase
             'checks_paused_at' => null,
             'checks_paused_notified_at' => null,
             'created_at' => '2000-01-01 00:00:00',
-        ])->assertOk();
+        ])->assertUnprocessable()->assertJsonValidationErrors('body');
 
         $this->assertSame($before, (array) DB::table('properties')->where('id', $property->id)->first());
+    }
+
+    #[DataProvider('unreadableBodies')]
+    public function test_an_update_refuses_a_body_it_cannot_read(string $contentType, string $body): void
+    {
+        [$property] = $this->emailedProperty();
+        $before = (array) DB::table('properties')->where('id', $property->id)->first();
+
+        $response = $this->send('PATCH', "api/properties/{$property->id}", $contentType, $body);
+
+        $response->assertUnprocessable()->assertJsonValidationErrors('body');
+        $this->assertSame($before, (array) DB::table('properties')->where('id', $property->id)->first());
+        $this->assertStringNotContainsString('marker', $response->getContent().implode($this->logged));
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function unreadableBodies(): array
+    {
+        $multipart = "--x\r\nContent-Disposition: form-data; name=\"email\"\r\n\r\n"
+            ."body-marker@example.com\r\n--x--\r\n";
+
+        return [
+            'malformed JSON' => ['application/json', '{"email": "body-marker@example.com"'],
+            'JSON string' => ['application/json', '"body-marker@example.com"'],
+            'JSON null' => ['application/json', 'null'],
+            'JSON list' => ['application/json', '["body-marker@example.com"]'],
+            'empty object' => ['application/json', '{}'],
+            'misspelt field' => ['application/json', '{"e-mail": "body-marker@example.com"}'],
+            'plain text' => ['text/plain', 'email=body-marker@example.com'],
+            'XML' => ['application/xml', '<email>body-marker@example.com</email>'],
+            'empty JSON body' => ['application/json', ''],
+            'empty body' => ['', ''],
+            'multipart' => ['multipart/form-data; boundary=x', $multipart],
+            'broken multipart' => ['multipart/form-data', 'body-marker'],
+        ];
+    }
+
+    #[DataProvider('multipartTypes')]
+    public function test_an_update_refuses_multipart_even_with_a_valid_field(string $contentType): void
+    {
+        $property = Property::factory()->create();
+        $before = (array) DB::table('properties')->sole();
+
+        $this->send('PATCH', "api/properties/{$property->id}", $contentType, parameters: ['name' => 'New name'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('body')
+            ->assertJsonMissingValidationErrors('name');
+
+        $this->assertSame($before, (array) DB::table('properties')->sole());
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function multipartTypes(): array
+    {
+        return [
+            'form data' => ['multipart/form-data; boundary=x'],
+            'capitals' => ['Multipart/Form-Data; boundary=x'],
+            'mixed' => ['multipart/mixed; boundary=x'],
+            'claiming JSON too' => ['multipart/form-data; type=application/json'],
+        ];
+    }
+
+    public function test_multipart_still_creates_a_property(): void
+    {
+        $this->send('POST', 'api/properties', 'multipart/form-data; boundary=x', parameters: [
+            'name' => 'Sea View',
+            'timezone' => 'UTC',
+        ])->assertCreated();
+    }
+
+    public function test_an_urlencoded_body_creates_and_changes(): void
+    {
+        $type = 'application/x-www-form-urlencoded';
+
+        $this->send('POST', 'api/properties', $type, parameters: ['name' => 'Sea View', 'timezone' => 'UTC'])
+            ->assertCreated();
+        $this->send('PATCH', 'api/properties/'.Property::sole()->id, $type, parameters: ['name' => 'New name'])
+            ->assertOk();
+
+        $this->assertSame('New name', Property::sole()->name);
+    }
+
+    public function test_ignores_fields_sent_only_in_the_query_string(): void
+    {
+        $query = http_build_query(['name' => 'Query name', 'timezone' => 'UTC', 'email' => 'query-marker@example.com']);
+
+        $created = $this->postJson("api/properties?{$query}")
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['name', 'timezone']);
+        $this->assertSame(0, Property::count());
+
+        $property = Property::factory()->create();
+        $before = (array) DB::table('properties')->sole();
+
+        $changed = $this->patchJson("api/properties/{$property->id}?{$query}")
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('body');
+
+        $this->assertSame($before, (array) DB::table('properties')->sole());
+        $this->assertStringNotContainsString(
+            'query-marker',
+            $created->getContent().$changed->getContent().implode($this->logged),
+        );
+    }
+
+    public function test_the_query_string_has_no_effect_next_to_a_valid_body(): void
+    {
+        $query = http_build_query(['name' => 'Query name', 'timezone' => 'Asia/Tokyo', 'email' => 'query@example.com']);
+
+        $this->postJson("api/properties?{$query}", ['name' => 'Sea View', 'timezone' => 'UTC'])->assertCreated();
+        $property = Property::sole();
+        $this->assertSame(['Sea View', 'UTC', null], [$property->name, $property->timezone, $property->email]);
+
+        $this->patchJson("api/properties/{$property->id}?{$query}", ['name' => 'New name'])->assertOk();
+        $property->refresh();
+        $this->assertSame(['New name', 'UTC', null], [$property->name, $property->timezone, $property->email]);
     }
 
     public function test_deletes_only_the_property_with_its_feeds_bookings_and_conflicts(): void
@@ -242,6 +363,23 @@ class PropertyApiTest extends ApiTestCase
         $this->assertSame(1, DB::table('properties')->count());
         $this->assertSame(2, DB::table('feeds')->count());
         $this->assertSame(2, DB::table('bookings')->count());
+    }
+
+    /**
+     * A request with this content type, without the test client turning anything into JSON.
+     *
+     * @param  array<string, string>  $parameters
+     */
+    private function send(
+        string $method,
+        string $uri,
+        string $contentType,
+        string $body = '',
+        array $parameters = [],
+    ): TestResponse {
+        $server = $this->transformHeadersToServerVars(['Content-Type' => $contentType, 'Accept' => 'application/json']);
+
+        return $this->call($method, $uri, $parameters, server: $server, content: $body);
     }
 
     /**
