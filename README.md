@@ -321,7 +321,7 @@ curl -H "Authorization: Bearer $API_TOKEN" -H 'Accept: application/json' http://
 - `DELETE` is permanent and asks nothing. Deleting a property removes its feeds, bookings and conflicts; deleting a feed removes its bookings and their conflicts.
 - A new or changed link is downloaded at the next scheduled sync. A feed's `last_synced_at` and `last_error` say how that went.
 - Lists hold 50 entries a page; use `?page=2`.
-- One IP address may send 60 requests a minute, whatever the token.
+- One IPv4 address, or one IPv6 /64, may send 60 requests a minute, whatever the token. The count is exact under parallel requests only when the rate limiter's cache store is Redis (`CACHE_STORE=redis`).
 - Changing a property's timezone leaves the stored dates until the next successful sync.
 
 ### Bookings and double bookings
