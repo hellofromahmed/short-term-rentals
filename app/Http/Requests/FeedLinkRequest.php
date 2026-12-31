@@ -15,13 +15,7 @@ use Illuminate\Foundation\Http\FormRequest;
  */
 class FeedLinkRequest extends FormRequest
 {
-    /**
-     * @return array<string, mixed>
-     */
-    public function validationData(): array
-    {
-        return $this->isJson() ? $this->json()->all() : $this->request->all();
-    }
+    use ReadsBodyOnly;
 
     /**
      * @return array<string, list<string|Closure>>
