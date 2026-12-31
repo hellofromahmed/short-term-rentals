@@ -81,7 +81,7 @@ While Redis cannot be reached, the log gets one line a minute that says so, not 
 ### Front-end assets (optional)
 
 ```bash
-vendor/bin/sail npm install --ignore-scripts
+vendor/bin/sail npm ci --ignore-scripts
 vendor/bin/sail npm run build          # or: vendor/bin/sail npm run dev
 ```
 
@@ -377,7 +377,7 @@ vendor/bin/sail up -d
 vendor/bin/sail exec mysql bash /docker-entrypoint-initdb.d/10-create-testing-database.sh
 ```
 
-GitHub Actions runs the tests, PHPCS and Pint on pull requests and pushes to `develop` and `trunk`.
+GitHub Actions runs the tests, PHPCS, Pint and `composer audit --locked` on pull requests and pushes to `develop` and `trunk`. An advisory published for a locked package fails the audit check, even on a change that touches no dependency.
 
 ## Delivery process
 
