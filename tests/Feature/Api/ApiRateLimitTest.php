@@ -57,6 +57,8 @@ class ApiRateLimitTest extends ApiTestCase
             'mapped, two spellings of one' => ['::FFFF:C000:201', '::ffff:192.0.2.1', true],
             'zone ID' => ['fe80::1%eth0', 'fe80::2%eth1', true],
             'loopback and unspecified' => ['::1', '::', false],
+            'bracketed /64' => ['[2001:db8:1:2::1]', '[2001:db8:1:2::2]', true],
+            'bracketed keeps its own key' => ['[2001:db8:1:2::1]', '2001:db8:1:2::1', false],
         ];
     }
 
@@ -80,8 +82,8 @@ class ApiRateLimitTest extends ApiTestCase
             ->assertUnauthorized();
     }
 
-    #[DataProvider('missingAddresses')]
-    public function test_requests_without_an_address_share_a_limited_allowance(?string $address): void
+    #[DataProvider('unusableAddresses')]
+    public function test_requests_without_a_usable_address_share_a_limited_allowance(?string $address): void
     {
         $this->freezeTime();
         $this->withToken('wrong')->withServerVariables(['REMOTE_ADDR' => $address]);
@@ -91,15 +93,43 @@ class ApiRateLimitTest extends ApiTestCase
         }
 
         $this->getJson('api/properties')->assertTooManyRequests();
-        $this->assertSame($this->limitKey(null), $this->limitKey(''));
+        $this->assertSame($this->limitKey(null), $this->limitKey($address));
     }
 
     /**
      * @return array<string, array{?string}>
      */
-    public static function missingAddresses(): array
+    public static function unusableAddresses(): array
     {
-        return ['null' => [null], 'empty' => ['']];
+        return [
+            'null' => [null],
+            'empty' => [''],
+            'unix socket' => ['unix:'],
+            'not an address' => ['garbage'],
+            'with a port' => ['1.2.3.4:80'],
+            'empty brackets' => ['[]'],
+            'zone ID only' => ['%eth0'],
+        ];
+    }
+
+    #[DataProvider('unusualAddresses')]
+    public function test_a_bracketed_or_zoned_address_keeps_its_own_key(string $address, string $key): void
+    {
+        $this->assertSame($this->limitKey($key), $this->limitKey($address));
+        $this->assertNotSame($this->limitKey(null), $this->limitKey($address));
+    }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function unusualAddresses(): array
+    {
+        return [
+            'bracketed IPv6' => ['[2001:db8:1:2::1]', '[2001:db8:1:2::]'],
+            'bracketed with a zone ID' => ['[fe80::1%eth0]', '[fe80::]'],
+            'zone ID' => ['fe80::1%eth0', 'fe80::'],
+            'bracketed IPv4' => ['[192.0.2.1]', '[192.0.2.1]'],
+        ];
     }
 
     /**

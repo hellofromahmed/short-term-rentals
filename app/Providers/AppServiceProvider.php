@@ -58,15 +58,28 @@ class AppServiceProvider extends ServiceProvider
     /**
      * Counted before the token is checked, which slows guessing. An IPv4 address counts by itself,
      * also when written as IPv6. Other IPv6 addresses count by their /64, as one host can use any
-     * address in it. Requests without an address share one allowance.
+     * address in it. Requests without a valid address share one allowance.
      */
     private function limitApiRequests(): void
     {
         RateLimiter::for('api', function (Request $request): Limit {
             $address = (string) $request->ip();
 
-            return Limit::perMinute(60)->by($address === '' ? '' : IpUtils::anonymize($address, 0, 8));
+            return Limit::perMinute(60)->by($this->isIpAddress($address) ? IpUtils::anonymize($address, 0, 8) : '');
         });
+    }
+
+    /**
+     * `IpUtils::anonymize()` throws on anything else. Like it, this takes brackets around the
+     * address and a `%zone` after it, which `filter_var` refuses.
+     */
+    private function isIpAddress(string $address): bool
+    {
+        if (str_starts_with($address, '[') && str_ends_with($address, ']')) {
+            $address = substr($address, 1, -1);
+        }
+
+        return filter_var(explode('%', $address, 2)[0], FILTER_VALIDATE_IP) !== false;
     }
 
     /**
