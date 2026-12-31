@@ -358,10 +358,17 @@ vendor/bin/sail composer audit         # known vulnerabilities in dependencies
 Tests use in-memory SQLite, whatever `DB_*` variables your shell exports. Only `TEST_DB_CONNECTION=mysql` runs them on MySQL. For a run on the host, export it in your shell (do not put it in `.env`). Sail does not forward that export, so `vendor/bin/sail test` stays on SQLite. In Sail, pass it to the container:
 
 ```bash
-vendor/bin/sail exec -u sail -e TEST_DB_CONNECTION=mysql laravel.test php artisan test
+vendor/bin/sail exec -u sail -e TEST_DB_CONNECTION=mysql -e EXPECTED_DB_DRIVER=mysql laravel.test php artisan test
 ```
 
-A MySQL run erases the database it uses: `testing`, or `TEST_DB_DATABASE`, never `DB_DATABASE`. Host, port and credentials still come from `DB_*`. The database must already exist and the `DB_USERNAME` user needs access to it. Sail's setup here does not create `testing`.
+A MySQL run erases the database it uses: `testing`, or `TEST_DB_DATABASE`, never `DB_DATABASE`. Host, port and credentials still come from `DB_*`. The database must already exist and the `DB_USERNAME` user needs access to it.
+
+Sail creates `testing` and gives that user access when it first creates the MySQL volume. If your volume is older, run these two commands once. They keep your data:
+
+```bash
+vendor/bin/sail up -d
+vendor/bin/sail exec mysql bash /docker-entrypoint-initdb.d/10-create-testing-database.sh
+```
 
 GitHub Actions runs the tests, PHPCS and Pint on pull requests and pushes to `develop` and `trunk`.
 
