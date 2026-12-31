@@ -79,7 +79,7 @@ $load exec -u sail queue php artisan db:seed --class=LoadTestSeeder
 $load exec -u sail queue php artisan feed:sync --queue
 ```
 
-The run is over when every row of `job_batches` has a `finished_at`. Duration comes from those timestamps, the request rate from `$load logs fake-feeds` (one `feed-request <time> <host>` line each), and `duration_ms`, releases and deferrals from `storage/logs`.
+The run is over when every row of `job_batches` has a `finished_at`. A batch with a failed sync never gets one: it is over when its `pending_jobs` equals its `failed_jobs`. Duration comes from those timestamps, the request rate from `$load logs fake-feeds` (one `feed-request <time> <host>` line each), and `duration_ms`, releases and deferrals from `storage/logs`.
 
 Teardown:
 
@@ -92,7 +92,7 @@ Then delete the second checkout.
 
 ## Run it on your local stack
 
-This uses your local MySQL and Redis. It was not run for the numbers above. It needs an empty `feeds` table, `APP_ENV=local`, and empty queues. Keep `SAIL_FILES` set on **every** `sail up` until the teardown, or `queue` goes back on the normal network.
+This uses your local MySQL and Redis. It was not run for the numbers above. It needs an empty `feeds` table, `APP_ENV=local`, and empty queues. Keep `SAIL_FILES` set on **every** `sail up` until the teardown, in any terminal you use, or `queue` goes back on the normal network.
 
 ```sh
 export SAIL_FILES=compose.yaml:compose.load.yaml

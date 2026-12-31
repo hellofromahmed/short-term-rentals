@@ -259,11 +259,11 @@ vendor/bin/sail artisan feed:sync --queue            # or: feed:sync 1 --queue
 
 This downloads nothing itself. It requests one job per feed, in batches of 100 when you ask for all feeds, and the queue workers run them, up to 3 at a time. A feed has at most one job waiting, retrying or running, so asking again adds nothing for that feed. `vendor/bin/sail logs queue` shows the worker output.
 
-- A failure that may pass (network, DNS, database or unexpected error, HTTP status 408, 429 or 5xx) is tried 3 times, waiting 1 minute and then 5 minutes. Other feeds sync in the meantime.
+- A failure that may pass (network, DNS, database or unexpected error, HTTP status 408, 429 or 5xx) is tried 3 times, waiting 1 minute and then 5 minutes (5 minutes both times if the rate limit below had already put the sync back). Other feeds sync in the meantime.
 - A failure that will not pass by itself (refused address or redirect, other status, oversized or encoded response, a calendar that cannot be read) is not retried.
-- One feed host gets at most 10 queued syncs in 10 seconds (60 a minute). Set `FEED_HOST_RATE_LIMIT` (1 to 1000, per 10 seconds) in `.env` and run `vendor/bin/sail restart queue scheduler` to change it. A sync over the limit waits on the queue and writes `Feed sync released.` to the log. One that gets no turn within an hour is skipped until the next scheduled run, with a `Feed sync deferred.` line. Redirect targets and `feed:sync` without `--queue` are not limited.
+- One feed host gets at most 10 queued syncs in each window of 10 seconds (60 a minute), so up to 20 can fall within 10 seconds where two windows meet. Set `FEED_HOST_RATE_LIMIT` (1 to 1000, per 10 seconds) in `.env` and run `vendor/bin/sail restart queue scheduler` to change it. Any other value counts as 10 and logs a warning on each scheduled sync. A sync over the limit waits on the queue and writes `Feed sync released.` to the log. One that gets no turn within an hour is skipped until the next scheduled run, with a `Feed sync deferred.` line. Redirect targets and `feed:sync` without `--queue` are not limited.
 - A job that runs for 55 seconds is stopped and not retried. "The sync took too long or the worker stopped." is stored on the feed, and Horizon replaces that worker process.
-- If a worker dies in the middle of a job, for example because its container is killed, the job runs again after 90 seconds and is given up after 3 such runs. Run `vendor/bin/sail up -d` if you killed the container yourself.
+- If a worker dies in the middle of a job, for example because its container is killed, the job runs again after 90 seconds and is given up after 3 such runs (errors that are retried count toward the same 3). Run `vendor/bin/sail up -d` if you killed the container yourself.
 - The reason for the last failure is stored on the feed, and a job that was given up is listed by `vendor/bin/sail artisan queue:failed`.
 
 Limits:
