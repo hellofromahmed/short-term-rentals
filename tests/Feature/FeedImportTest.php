@@ -849,7 +849,7 @@ class FeedImportTest extends TestCase
         Log::spy();
         $feed = $this->feed();
         $this->fillPast($feed, 10001);
-        $this->failThePropertyLock(3572);
+        $this->failTheLock('properties', 1205);
 
         $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
 
@@ -861,22 +861,76 @@ class FeedImportTest extends TestCase
         Log::shouldNotHaveReceived('warning');
     }
 
-    public function test_another_database_failure_is_a_warning_with_its_codes_only(): void
+    #[DataProvider('otherLockFailures')]
+    public function test_another_database_failure_is_a_warning_with_its_codes_only(string $table, int $code): void
     {
         Log::spy();
         $feed = $this->feed();
         $this->fillPast($feed, 10001);
-        $this->failThePropertyLock(1205);
+        $this->failTheLock($table, $code);
 
         $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
 
         Log::shouldHaveReceived('warning')->once()->withArgs(
             fn (string $message, array $context): bool => $message === 'Old bookings were not removed.'
                 && $context['sqlstate'] === 'HY000'
-                && $context['driver_code'] === 1205
+                && $context['driver_code'] === $code
                 && ! str_contains($message.json_encode($context), 'secret-marker'),
         );
         Log::shouldNotHaveReceived('info');
+    }
+
+    /**
+     * @return array<string, array{string, int}>
+     */
+    public static function otherLockFailures(): array
+    {
+        return [
+            'the feed stays locked' => ['feeds', 1205],
+            'a deadlock on the property' => ['properties', 1213],
+        ];
+    }
+
+    #[DataProvider('countsThatKeepEverything')]
+    public function test_a_feed_at_or_under_the_limit_never_locks_its_property(int $old): void
+    {
+        $feed = $this->feed();
+        $other = $this->feed();
+        $this->fillPast($feed, $old);
+        $this->fillPast($other, 10001);
+        $queries = [];
+        DB::listen(function (QueryExecuted $query) use (&$queries): void {
+            $queries[] = $query->sql;
+        });
+
+        // Not through `import()`, which reloads the feed with its property.
+        app(FeedImporter::class)->import(
+            $feed,
+            self::calendar(self::stay('new@example.test', '20270401', '20270402')),
+        );
+
+        // The import reads only the timezone. The clean-up's lock reads the whole row.
+        $this->assertSame([], preg_grep('/^select \* from .properties./', $queries));
+        $this->assertSame($old + 1, $feed->bookings()->count());
+    }
+
+    /**
+     * @return array<string, array{int}>
+     */
+    public static function countsThatKeepEverything(): array
+    {
+        return ['under' => [9999], 'at the limit' => [10000]];
+    }
+
+    public function test_counts_a_checkout_that_is_already_today_in_utc_plus_14(): void
+    {
+        // Already 11 January there, while it is 10 January in UTC.
+        $feed = $this->feed('Pacific/Kiritimati');
+        $this->fill($feed, 10001, '2027-01-10', '2027-01-11');
+
+        $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
+
+        $this->assertSame(10000 + 1, $feed->bookings()->count());
     }
 
     public function test_a_failing_prune_keeps_the_import_and_logs_nothing_secret(): void
@@ -1000,6 +1054,7 @@ class FeedImportTest extends TestCase
     public function test_only_the_clean_up_locks_the_property_and_does_so_first(): void
     {
         $feed = $this->feed();
+        $this->fillPast($feed, 10001);
         $transactions = [];
         Event::listen(function (TransactionBeginning $event) use (&$transactions): void {
             $transactions[] = [];
@@ -1017,7 +1072,7 @@ class FeedImportTest extends TestCase
         $isMysql = DB::getDriverName() === 'mysql';
         $this->assertSame([], preg_grep('/from .properties./', $import));
         $this->assertMatchesRegularExpression('/from .properties./', $cleanUp[0]);
-        $this->assertSame($isMysql, str_ends_with($cleanUp[0], 'for update nowait'));
+        $this->assertSame($isMysql, str_ends_with($cleanUp[0], 'for update'));
         $this->assertMatchesRegularExpression('/from .feeds./', $cleanUp[1]);
         $this->assertSame($isMysql, str_ends_with($cleanUp[1], 'for update'));
     }
@@ -1109,17 +1164,19 @@ class FeedImportTest extends TestCase
     }
 
     /**
-     * Fails the clean-up's first query as MySQL would. SQLite has no row locks of its own.
+     * Fails the clean-up's read of a table as MySQL would. SQLite has no row locks of its own.
      */
-    private function failThePropertyLock(int $driverCode): void
+    private function failTheLock(string $table, int $driverCode): void
     {
         $transactions = 0;
+        $failed = false;
         Event::listen(function (TransactionBeginning $event) use (&$transactions): void {
             $transactions++;
         });
-        DB::beforeExecuting(function (string $query) use (&$transactions, $driverCode): void {
+        DB::beforeExecuting(function (string $query) use (&$transactions, &$failed, $table, $driverCode): void {
             // The second transaction is the clean-up's.
-            if ($transactions === 2 && preg_match('/from .properties./', $query)) {
+            if (! $failed && $transactions === 2 && preg_match("/^select \\* from .{$table}./", $query)) {
+                $failed = true;
                 $exception = new PDOException('secret-marker');
                 $exception->errorInfo = ['HY000', $driverCode, 'secret-marker'];
 

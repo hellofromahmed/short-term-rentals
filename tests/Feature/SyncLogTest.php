@@ -340,6 +340,18 @@ class SyncLogTest extends TestCase
     {
         $this->breakTheLog();
         $feed = $this->feed();
+        // Over the 10,000 old bookings a feed keeps, or the clean-up locks nothing.
+        $rows = array_map(fn (int $index): array => [
+            'feed_id' => $feed->id,
+            'uid' => "past-{$index}@example.test",
+            'starts_on' => '2026-01-01',
+            'ends_on' => '2026-01-02',
+        ], range(1, 10001));
+
+        foreach (array_chunk($rows, 500) as $chunk) {
+            Booking::query()->insert($chunk);
+        }
+
         Http::fake([self::URL => Http::response($this->markedCalendar())]);
         // The first statement of the removal of old bookings, which runs after the import.
         $select = 'select * from '.DB::getQueryGrammar()->wrapTable('properties');
@@ -355,7 +367,7 @@ class SyncLogTest extends TestCase
         app(FeedSynchronizer::class)->sync($feed);
 
         $this->assertTrue($skipped);
-        $this->assertSame(1, Booking::count());
+        $this->assertSame(10002, Booking::count());
     }
 
     public function test_a_log_that_cannot_be_written_does_not_skip_the_final_error(): void

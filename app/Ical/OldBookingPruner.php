@@ -7,6 +7,8 @@ use App\Models\Conflict;
 use App\Models\Feed;
 use App\Models\Property;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use PDOException;
@@ -30,8 +32,14 @@ class OldBookingPruner
 
     private const CHUNK_SIZE = 500;
 
-    /** MySQL's error for a `nowait` lock that another transaction holds. */
-    private const LOCK_HELD_ERROR = 3572;
+    /**
+     * How long to wait for a locked row. Detection usually frees the property sooner, and the wait
+     * fits in the sync job's timeout.
+     */
+    private const LOCK_WAIT_SECONDS = 3;
+
+    /** MySQL's error for a lock that was not freed in time. */
+    private const LOCK_WAIT_TIMEOUT_ERROR = 1205;
 
     /**
      * Never throws: the import stands, and the next successful sync tries again.
@@ -55,10 +63,25 @@ class OldBookingPruner
         }
 
         try {
+            // Before anything is locked, so that a feed under the limit never holds its property.
+            if (! $this->mayBeOverLimit($feedId)) {
+                return;
+            }
+
+            // MySQL waits 50 seconds for a locked row by default. SQLite has no such setting.
+            if (DB::getDriverName() === 'mysql') {
+                DB::statement('SET SESSION innodb_lock_wait_timeout = '.self::LOCK_WAIT_SECONDS);
+            }
+
             // One attempt: whatever it could not do is left for the next sync.
-            DB::transaction(function () use ($feedId, $propertyId, $urlHash, $syncedAt, $presentUids): void {
-                $this->removeBatch($feedId, $propertyId, $urlHash, $syncedAt, $presentUids);
-            });
+            $propertyWasLocked = DB::transaction(
+                fn (): bool => $this->removeBatch($feedId, $propertyId, $urlHash, $syncedAt, $presentUids),
+            );
+
+            // Another sync or conflict detection holds the property, which is expected.
+            if ($propertyWasLocked) {
+                Log::info('Old bookings were not removed: the property is locked.', ['feed_id' => $feedId]);
+            }
         } catch (Throwable $exception) {
             try {
                 $this->logSkippedRun($feedId, $exception);
@@ -75,13 +98,6 @@ class OldBookingPruner
     {
         [$sqlState, $driverCode] = ($exception instanceof PDOException ? $exception->errorInfo : null) ?? [null, null];
 
-        // Conflict detection holds the property, which is expected.
-        if ($driverCode === self::LOCK_HELD_ERROR) {
-            Log::info('Old bookings were not removed: the property is locked.', ['feed_id' => $feedId]);
-
-            return;
-        }
-
         Log::warning('Old bookings were not removed.', [
             'feed_id' => $feedId,
             'exception' => $exception::class,
@@ -93,11 +109,35 @@ class OldBookingPruner
     }
 
     /**
+     * Whether the feed could have more old bookings than it keeps. Tomorrow in UTC is at least today
+     * in every timezone, so this never counts fewer than the property's own date would.
+     */
+    private function mayBeOverLimit(int $feedId): bool
+    {
+        $tomorrow = CarbonImmutable::now('UTC')->addDay()->toDateString();
+
+        return $this->oldBookings(Booking::query()->where('feed_id', $feedId), $tomorrow)->count()
+            > self::MAX_OLD_BOOKINGS;
+    }
+
+    /**
+     * @param  Builder<Booking>|HasMany<Booking, Feed>  $bookings
+     * @return Builder<Booking>|HasMany<Booking, Feed>
+     */
+    private function oldBookings(Builder|HasMany $bookings, string $today): Builder|HasMany
+    {
+        return $bookings->where(
+            fn (Builder $query) => $query->whereNotNull('cancelled_at')->orWhere('ends_on', '<=', $today),
+        );
+    }
+
+    /**
      * Runs inside a transaction. The property is locked first, as conflict detection locks it, so no
-     * conflict appears while bookings are chosen. It does not wait for that lock: if detection holds
-     * it, this run is given up.
+     * conflict appears while bookings are chosen. If the property stays locked, this run is given up.
+     * Both locks are taken before the first plain read, which then sees what their holders committed.
      *
      * @param  list<string>  $presentUids
+     * @return bool whether the run was given up because the property stayed locked
      */
     private function removeBatch(
         int $feedId,
@@ -105,11 +145,19 @@ class OldBookingPruner
         string $urlHash,
         string $syncedAt,
         #[\SensitiveParameter] array $presentUids,
-    ): void {
-        $property = Property::query()->lock('for update nowait')->find($propertyId);
+    ): bool {
+        try {
+            $property = Property::query()->lockForUpdate()->find($propertyId);
+        } catch (PDOException $exception) {
+            if (($exception->errorInfo[1] ?? null) !== self::LOCK_WAIT_TIMEOUT_ERROR) {
+                throw $exception;
+            }
+
+            return true;
+        }
 
         if ($property === null) {
-            return;
+            return false;
         }
 
         $feed = Feed::query()->lockForUpdate()->find($feedId);
@@ -119,18 +167,16 @@ class OldBookingPruner
             || $feed->url_hash !== $urlHash
             || $feed->getRawOriginal('last_synced_at') !== $syncedAt
         ) {
-            return;
+            return false;
         }
 
         $today = CarbonImmutable::now($property->timezone)->toDateString();
-        $old = fn () => $feed->bookings()->where(
-            fn ($query) => $query->whereNotNull('cancelled_at')->orWhere('ends_on', '<=', $today),
-        );
+        $old = fn () => $this->oldBookings($feed->bookings(), $today);
 
         $excess = $old()->count() - self::MAX_OLD_BOOKINGS;
 
         if ($excess <= 0) {
-            return;
+            return false;
         }
 
         $candidates = $old()
@@ -145,6 +191,8 @@ class OldBookingPruner
             ->all();
 
         $this->remove($candidates);
+
+        return false;
     }
 
     /**

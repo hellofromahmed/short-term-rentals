@@ -116,7 +116,8 @@ A download also writes nothing, to bookings or feed status, when the feed's link
 - Never deleted: a booking listed in the calendar just imported (skipped events included), a booking in an open conflict (either side), an active upcoming booking.
 - A calendar that is empty or has no usable ID deletes nothing.
 - Deleting happens after the import has committed, in its own transaction, at most 5,000 bookings and 20,000 resolved conflict rows a run. A feed therefore converges to the limit over several successful imports.
-- A run is skipped when conflict detection holds the property, the feed link changed or a newer import ran. `last_synced_at` is stored to the second, so two imports within one second pass that last check. A skipped or failed run leaves the import in place; the next successful sync tries again.
+- Only a feed that may be over the limit locks the property (checked first without a lock). The run waits up to 3 seconds for that lock.
+- A run is skipped when the property stays locked longer than that (conflict detection or another feed's run holds it), the feed link changed or a newer import ran. Known limit: a property held for more than about 3 seconds still skips the run. `last_synced_at` is stored to the second, so two imports within one second pass that last check. A skipped or failed run leaves the import in place; the next successful sync tries again.
 - Accepted: the limit does not preserve history against a broken or hostile feed, and resolved conflicts and feeds per property stay uncapped (#42).
 
 ## Phases
