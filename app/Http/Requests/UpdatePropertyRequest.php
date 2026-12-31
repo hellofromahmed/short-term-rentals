@@ -2,9 +2,7 @@
 
 namespace App\Http\Requests;
 
-use Closure;
 use Illuminate\Support\Arr;
-use Illuminate\Validation\Validator;
 
 /**
  * The rules of a new property, each applied only to a field that was sent.
@@ -22,21 +20,14 @@ class UpdatePropertyRequest extends StorePropertyRequest
     }
 
     /**
-     * A change that could not be read must not look like a saved one. PHP applies a multipart body
-     * that was cut off as if it were complete, so none is accepted here.
-     *
-     * @return list<Closure>
+     * A change that could not be read must not look like a saved one.
      */
-    public function after(): array
+    protected function bodyError(): ?string
     {
-        return [
-            function (Validator $validator): void {
-                $isMultipart = str_starts_with(strtolower((string) $this->header('Content-Type')), 'multipart/');
+        if ($this->isMultipart() || ! Arr::hasAny($this->validationData(), array_keys($this->rules()))) {
+            return self::UNREADABLE;
+        }
 
-                if ($isMultipart || ! Arr::hasAny($this->validationData(), array_keys($this->rules()))) {
-                    $validator->errors()->add('body', self::UNREADABLE);
-                }
-            },
-        ];
+        return null;
     }
 }

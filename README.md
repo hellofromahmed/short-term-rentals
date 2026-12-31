@@ -309,7 +309,9 @@ curl -H "Authorization: Bearer $API_TOKEN" -H 'Accept: application/json' http://
 
 - **A feed link is a secret. Send it in the request body only**, never in the query string, which ends up in access logs. A `url` in the query string is ignored. No response holds a link.
 - **Send property fields in the body too**, as JSON or urlencoded. They are ignored in the query string, so an email address does not end up in access logs.
-- A `PATCH` of a property returns 422 and changes nothing when its body cannot be read or holds none of `name`, `timezone` and `email`. A multipart body (`curl -F`) is always refused there, because a cut-off one would be applied as if it were complete.
+- The `POST` and `PATCH` routes above take a JSON or urlencoded body. A multipart body (`curl -F`) is refused with a 422 and nothing is stored or changed, because a cut-off one would be applied as if it were complete.
+- **Send links and email addresses as JSON, or with curl's `--data-urlencode`.** Plain `-d` sends the value unencoded, so a `&` cuts it short and a `+` becomes a space.
+- A `PATCH` of a property also returns 422 and changes nothing when its body cannot be read or holds none of `name`, `timezone` and `email`.
 - A response never holds a host's email address, only `has_email`.
 - `DELETE` is permanent and asks nothing. Deleting a property removes its feeds, bookings and conflicts; deleting a feed removes its bookings and their conflicts.
 - A new or changed link is downloaded at the next scheduled sync. A feed's `last_synced_at` and `last_error` say how that went.

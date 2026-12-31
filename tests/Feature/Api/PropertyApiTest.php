@@ -5,7 +5,6 @@ namespace Tests\Feature\Api;
 use App\Models\Conflict;
 use App\Models\Property;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\DataProvider;
 
 class PropertyApiTest extends ApiTestCase
@@ -283,25 +282,58 @@ class PropertyApiTest extends ApiTestCase
         $this->assertSame($before, (array) DB::table('properties')->sole());
     }
 
-    /**
-     * @return array<string, array{string}>
-     */
-    public static function multipartTypes(): array
+    #[DataProvider('multipartTypes')]
+    public function test_create_refuses_multipart_even_with_valid_fields(string $contentType): void
     {
-        return [
-            'form data' => ['multipart/form-data; boundary=x'],
-            'capitals' => ['Multipart/Form-Data; boundary=x'],
-            'mixed' => ['multipart/mixed; boundary=x'],
-            'claiming JSON too' => ['multipart/form-data; type=application/json'],
-        ];
-    }
-
-    public function test_multipart_still_creates_a_property(): void
-    {
-        $this->send('POST', 'api/properties', 'multipart/form-data; boundary=x', parameters: [
+        $response = $this->send('POST', 'api/properties', $contentType, parameters: [
             'name' => 'Sea View',
             'timezone' => 'UTC',
-        ])->assertCreated();
+            'email' => 'body-marker@example.com',
+        ]);
+
+        $response->assertUnprocessable()
+            ->assertJsonPath('errors.body', ['Send a JSON or urlencoded body, not multipart.']);
+        $this->assertSame(0, Property::count());
+        $this->assertStringNotContainsString('marker', $response->getContent().implode($this->logged));
+    }
+
+    public function test_create_refuses_multipart_that_php_could_not_parse(): void
+    {
+        $response = $this->send('POST', 'api/properties', 'multipart/form-data', 'body-marker');
+
+        $response->assertUnprocessable()->assertJsonValidationErrors(['body', 'name', 'timezone']);
+        $this->assertSame(0, Property::count());
+        $this->assertStringNotContainsString('marker', $response->getContent().implode($this->logged));
+    }
+
+    #[DataProvider('overrides')]
+    public function test_an_overridden_method_does_not_let_multipart_through(
+        array $headers,
+        array $parameters,
+    ): void {
+        $property = Property::factory()->create();
+        $before = (array) DB::table('properties')->sole();
+
+        $this->send(
+            'POST',
+            "api/properties/{$property->id}",
+            'multipart/form-data; boundary=x',
+            parameters: ['name' => 'New name', ...$parameters],
+            headers: $headers,
+        )->assertUnprocessable()->assertJsonValidationErrors('body');
+
+        $this->assertSame($before, (array) DB::table('properties')->sole());
+    }
+
+    public function test_401_and_404_come_before_the_body_check(): void
+    {
+        $type = 'multipart/form-data; boundary=x';
+
+        $this->send('PATCH', 'api/properties/999', $type)->assertNotFound();
+
+        $this->withToken('wrong');
+        $this->send('POST', 'api/properties', $type)->assertUnauthorized();
+        $this->send('PATCH', 'api/properties/999', $type)->assertUnauthorized();
     }
 
     public function test_an_urlencoded_body_creates_and_changes(): void
@@ -363,23 +395,6 @@ class PropertyApiTest extends ApiTestCase
         $this->assertSame(1, DB::table('properties')->count());
         $this->assertSame(2, DB::table('feeds')->count());
         $this->assertSame(2, DB::table('bookings')->count());
-    }
-
-    /**
-     * A request with this content type, without the test client turning anything into JSON.
-     *
-     * @param  array<string, string>  $parameters
-     */
-    private function send(
-        string $method,
-        string $uri,
-        string $contentType,
-        string $body = '',
-        array $parameters = [],
-    ): TestResponse {
-        $server = $this->transformHeadersToServerVars(['Content-Type' => $contentType, 'Accept' => 'application/json']);
-
-        return $this->call($method, $uri, $parameters, server: $server, content: $body);
     }
 
     /**

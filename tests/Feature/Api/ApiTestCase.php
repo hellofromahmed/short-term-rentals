@@ -36,6 +36,53 @@ abstract class ApiTestCase extends TestCase
     }
 
     /**
+     * @return array<string, array{string}>
+     */
+    public static function multipartTypes(): array
+    {
+        return [
+            'form data' => ['multipart/form-data; boundary=x'],
+            'capitals' => ['Multipart/Form-Data; boundary=x'],
+            'mixed' => ['multipart/mixed; boundary=x'],
+            'claiming JSON too' => ['multipart/form-data; type=application/json'],
+        ];
+    }
+
+    /**
+     * The two ways a POST can stand in for a PATCH.
+     *
+     * @return array<string, array{array<string, string>, array<string, string>}>
+     */
+    public static function overrides(): array
+    {
+        return [
+            'header' => [['X-HTTP-Method-Override' => 'PATCH'], []],
+            '_method field' => [[], ['_method' => 'PATCH']],
+        ];
+    }
+
+    /**
+     * A request with this content type, without the test client turning anything into JSON.
+     *
+     * @param  array<string, string>  $parameters
+     * @param  array<string, string>  $headers
+     */
+    protected function send(
+        string $method,
+        string $uri,
+        string $contentType,
+        string $body = '',
+        array $parameters = [],
+        array $headers = [],
+    ): TestResponse {
+        $server = $this->transformHeadersToServerVars(
+            ['Content-Type' => $contentType, 'Accept' => 'application/json', ...$headers],
+        );
+
+        return $this->call($method, $uri, $parameters, server: $server, content: $body);
+    }
+
+    /**
      * No key anywhere is `url` or `url_hash` (but `errors.url`), and no string holds the link.
      */
     protected function assertHoldsNoLink(TestResponse $response): void
