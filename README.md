@@ -378,6 +378,8 @@ The commands need the GitHub CLI (`gh`) signed in with the `repo` and `project` 
 
 ### Board
 
+The orchestrator first decides the issue's size. **S** (a few files, obvious approach, easy to revert) gets a short grooming note and code review only, with no architect, challenger, test plan or QA. **M or larger** goes through every step below. A change that handles feeds, secrets or the API also gets a security review, whatever its size. When unsure, it is M.
+
 Every new issue lands in **Needs Grooming**, however it was created. After that the orchestrator moves it, and comments on the issue at each move.
 
 | Column | What happens |
