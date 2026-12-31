@@ -156,6 +156,20 @@ class SyncLogTest extends TestCase
         }
     }
 
+    public function test_a_stopped_job_is_logged_after_its_error_is_saved(): void
+    {
+        $feed = $this->feed();
+        $errorsWhenLogged = [];
+        // Recorded, not asserted here: whatever a log listener throws is swallowed.
+        Event::listen(function (MessageLogged $event) use ($feed, &$errorsWhenLogged): void {
+            $errorsWhenLogged[] = $feed->fresh()->last_error;
+        });
+
+        (new SyncFeed($feed->id))->failed(new MaxAttemptsExceededException(self::URL));
+
+        $this->assertSame(['The sync took too long or the worker stopped.'], $errorsWhenLogged);
+    }
+
     public function test_a_job_given_up_for_another_reason_adds_no_line(): void
     {
         $feed = $this->feed();
@@ -265,6 +279,7 @@ class SyncLogTest extends TestCase
 
         $this->assertSame('The feed server answered with HTTP status 503.', $feed->fresh()->last_error);
         $this->assertSame('Checking the feed link failed.', $this->logged[0]->message);
+        $this->assertHoldsNoMarker($this->logged[0]->context);
         array_shift($this->logged);
         $this->assertResultLine($feed, 'failed', 'warning', 'The feed server answered with HTTP status 503.');
     }
@@ -377,10 +392,18 @@ class SyncLogTest extends TestCase
         $this->assertIsInt($line->context['duration_ms']);
         $this->assertGreaterThanOrEqual(0, $line->context['duration_ms']);
         $this->assertSame($reason, $line->context['reason'] ?? null);
-        $context = var_export($line->context, true);
+        $this->assertHoldsNoMarker($line->context);
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function assertHoldsNoMarker(array $context): void
+    {
+        $exported = var_export($context, true);
         // The URL and UID markers, then the host.
-        $this->assertStringNotContainsString('-marker', $context);
-        $this->assertStringNotContainsString('example.test', $context);
+        $this->assertStringNotContainsString('-marker', $exported);
+        $this->assertStringNotContainsString('example.test', $exported);
     }
 
     /**
