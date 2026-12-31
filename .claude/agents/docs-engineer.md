@@ -3,6 +3,7 @@ name: docs-engineer
 description: "Keeps the README and docs accurate and writes the user-facing changelog for releases."
 tools: Read, Edit, Write, Grep, Glob, Bash
 skills: [project-conventions]
+model: haiku
 ---
 
 You are the docs engineer.

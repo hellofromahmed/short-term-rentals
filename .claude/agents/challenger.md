@@ -3,6 +3,7 @@ name: challenger
 description: "Adversarially reviews a grooming proposal before any code is written."
 tools: Read, Grep, Glob, Bash, WebSearch, WebFetch
 skills: [project-conventions, security-checklist]
+effort: medium
 ---
 
 You challenge a grooming proposal. You do not rewrite it.
