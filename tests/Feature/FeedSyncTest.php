@@ -13,6 +13,7 @@ use App\Models\Property;
 use Closure;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Log\Events\MessageLogged;
@@ -519,6 +520,104 @@ class FeedSyncTest extends TestCase
         $this->assertStringNotContainsString('-marker', $this->logged[0]);
     }
 
+    public function test_a_feed_removed_just_after_its_import_still_reports_it_and_syncs_the_rest(): void
+    {
+        Queue::fake();
+        $feed = $this->feed();
+        $other = $this->feed(self::OTHER_URL);
+        Http::fake([
+            self::URL => Http::response(self::calendar()),
+            self::OTHER_URL => Http::response(self::calendar(self::stay('a@example.test', '20270120', '20270122'))),
+        ]);
+        Event::listen(function (TransactionCommitted $event) use ($feed): void {
+            Feed::query()->whereKey($feed->id)->delete();
+        });
+
+        $this->artisan('feed:sync')
+            ->expectsOutput(
+                "Feed {$feed->id} (Beach flat): "
+                    .'0 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.',
+            )
+            ->doesntExpectOutput('The calendar has no events, so no bookings were cancelled.')
+            ->expectsOutput(
+                "Feed {$other->id} (Beach flat): "
+                    .'1 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.',
+            )
+            ->assertSuccessful();
+
+        $this->assertModelMissing($feed);
+        $this->assertNothingSecretLogged();
+    }
+
+    public function test_a_property_removed_while_downloading_is_not_reported_as_a_bad_timezone(): void
+    {
+        $feed = $this->feed();
+        $other = $this->feed(self::OTHER_URL);
+        Http::fake([
+            self::URL => function () use ($feed) {
+                Property::query()->findOrFail($feed->property_id)->delete();
+
+                return Http::response(self::calendar(self::stay('a@example.test', '20270120', '20270122')));
+            },
+            self::OTHER_URL => Http::response(self::calendar(self::stay('b@example.test', '20270120', '20270122'))),
+        ]);
+
+        $this->artisan('feed:sync')
+            ->expectsOutput(
+                "Feed {$feed->id} (Beach flat): "
+                    .'The feed changed or was removed while it was syncing, so nothing was imported.',
+            )
+            ->expectsOutput(
+                "Feed {$other->id} (Beach flat): "
+                    .'1 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.',
+            )
+            ->assertExitCode(1);
+
+        $this->assertSame(1, Booking::count());
+        $this->assertStringContainsString("'result' => 'discarded'", $this->logged[0]);
+        $this->assertNothingSecretLogged();
+    }
+
+    public function test_a_property_removed_before_it_is_loaded_does_not_stop_the_other_feeds(): void
+    {
+        $feed = $this->feed();
+        $other = $this->feed(self::OTHER_URL);
+        Http::fake([
+            self::URL => Http::response(self::calendar()),
+            self::OTHER_URL => Http::response(self::calendar()),
+        ]);
+        // Fires after the feeds are read and before their properties are.
+        Feed::retrieved(function (Feed $retrieved) use ($feed): void {
+            if ($retrieved->id === $feed->id) {
+                Property::query()->whereKey($feed->property_id)->delete();
+            }
+        });
+
+        $this->artisan('feed:sync')
+            ->expectsOutput(
+                "Feed {$feed->id}: "
+                    .'The feed changed or was removed while it was syncing, so nothing was imported.',
+            )
+            ->expectsOutput(
+                "Feed {$other->id} (Beach flat): "
+                    .'0 created, 0 updated, 0 cancelled, 0 reactivated, 0 events skipped.',
+            )
+            ->assertExitCode(1);
+
+        $this->assertNothingSecretLogged();
+    }
+
+    public function test_a_property_with_an_invalid_timezone_gets_the_timezone_message(): void
+    {
+        $feed = $this->feed();
+        DB::table('properties')->update(['timezone' => 'Mars/Base']);
+        Http::fake([self::URL => Http::response(self::calendar())]);
+
+        $this->artisan('feed:sync')
+            ->expectsOutput("Feed {$feed->id} (Beach flat): The property timezone is not valid.")
+            ->assertExitCode(1);
+    }
+
     public function test_queue_option_requests_one_job_per_feed_and_downloads_nothing(): void
     {
         Queue::fake();
@@ -576,6 +675,14 @@ class FeedSyncTest extends TestCase
             ->assertSuccessful();
 
         Queue::assertNothingPushed();
+    }
+
+    private function assertNothingSecretLogged(): void
+    {
+        $this->assertDoesNotMatchRegularExpression(
+            '/url-marker|example\.test/',
+            implode("\n", $this->logged),
+        );
     }
 
     private function feed(string $url = self::URL): Feed
