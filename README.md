@@ -355,14 +355,13 @@ vendor/bin/sail bin pint --test        # Laravel code style; drop --test to fix
 vendor/bin/sail composer audit         # known vulnerabilities in dependencies
 ```
 
-Tests use in-memory SQLite, whatever `DB_*` variables your shell exports. Only `TEST_DB_CONNECTION=mysql` runs them on MySQL. `EXPECTED_DB_DRIVER=mysql` tells `DatabaseDriverTest` that MySQL is expected, so a MySQL run needs both. For a run on the host, export both in your shell (do not put them in `.env`):
+Tests use in-memory SQLite, whatever `DB_*` variables your shell exports. Only `TEST_DB_CONNECTION=mysql` runs them on MySQL. `EXPECTED_DB_DRIVER=mysql` tells `DatabaseDriverTest` that MySQL is expected, so a MySQL run needs both. For a run on the host, set both on the command itself (do not put them in `.env`, and do not `export` them, or later test runs in that shell also use MySQL). The host needs a MySQL it can reach: the one in Sail publishes no port, so use the Sail command below for that one, or set `DB_HOST` (and the port and credentials if needed) to another server:
 
 ```bash
-export TEST_DB_CONNECTION=mysql EXPECTED_DB_DRIVER=mysql
-php artisan test
+TEST_DB_CONNECTION=mysql EXPECTED_DB_DRIVER=mysql php artisan test
 ```
 
-Sail does not forward that export, so `vendor/bin/sail test` stays on SQLite. In Sail, pass both to the container:
+Sail does not forward your shell's variables, so `vendor/bin/sail test` stays on SQLite. In Sail, pass both to the container:
 
 ```bash
 vendor/bin/sail exec -u sail -e TEST_DB_CONNECTION=mysql -e EXPECTED_DB_DRIVER=mysql laravel.test php artisan test
