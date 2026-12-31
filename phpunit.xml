@@ -41,6 +41,8 @@
         <server name="DB_DATABASE" value=":memory:"/>
         <env name="DB_URL" value="" force="true"/>
         <server name="DB_URL" value=""/>
+        <env name="FEED_HOST_RATE_LIMIT" value="10" force="true"/>
+        <server name="FEED_HOST_RATE_LIMIT" value="10"/>
         <env name="FEED_SYNC_INTERVAL" value="15" force="true"/>
         <server name="FEED_SYNC_INTERVAL" value="15"/>
         <!-- Nothing is written to storage/logs. -->

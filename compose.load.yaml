@@ -1,0 +1,47 @@
+# Opt-in, for the 500-feed load run of docs/load-test.md. Never rename it to compose.override.yaml,
+# which Compose would load by itself. It takes the queue workers off every network that leads out of
+# Docker and gives them a fake feed server.
+services:
+    queue:
+        networks: !override
+            - load
+    mysql:
+        networks:
+            - load
+    redis:
+        networks:
+            - load
+    mailpit:
+        networks:
+            - load
+    fake-feeds:
+        image: 'sail-8.5/app'
+        pull_policy: never
+        # PHP alone, without the app: no .env, no secrets and no published port.
+        user: sail
+        entrypoint: ['php']
+        command: ['-S', '0.0.0.0:80', '/srv/load-feed-server.php']
+        init: true
+        environment:
+            PHP_CLI_SERVER_WORKERS: '8'
+        volumes:
+            - './tests/Fixtures/http/load-feed-server.php:/srv/load-feed-server.php:ro'
+        networks:
+            load:
+                aliases:
+                    - host-1.feeds.test
+                    - host-2.feeds.test
+                    - host-3.feeds.test
+                    - host-4.feeds.test
+                    - host-5.feeds.test
+networks:
+    load:
+        driver: bridge
+        # No route out, and no address on the host for the containers to reach.
+        internal: true
+        driver_opts:
+            com.docker.network.bridge.gateway_mode_ipv4: isolated
+        ipam:
+            config:
+                # Public-looking, because the app refuses feeds at private addresses.
+                - subnet: 11.11.0.0/24

@@ -57,7 +57,11 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 ## Queue rules
 - Horizon runs the workers. `default` (feed syncs) has exactly 3 processes; `conflicts` (detection and conflict email) has exactly 1, so detection never runs during a send. A slow mail server therefore delays detection.
 - Every job timeout is below the worker's 60 seconds, which is below `retry_after` (90).
-- Accepted: the same feed synced twice side by side (a backlog of over 900 seconds, or a retry) is serialised by the feed row lock, but the older download can be applied last, until the next sync.
+- A sync of all feeds is queued in batches of 100 that allow failures. A sync job holds a lock for its feed for up to 4,500 seconds, so a feed has one job waiting, retrying or running. Batch rows older than 7 days are pruned.
+- Each feed host (the one in the stored link) gets at most `FEED_HOST_RATE_LIMIT` (10 by default) queued syncs in a window of 10 seconds. Redirect targets and `feed:sync` without `--queue` are not counted, and each host name counts by itself.
+- A sync over the limit is released and logs `Feed sync released.` (`feed_id`, `delay_seconds`; at most 300). If it cannot get a slot within an hour of its dispatch, it logs `Feed sync deferred.` (`feed_id`) and ends; the next scheduled run tries again.
+- A release is not an attempt: a sync job is given up after 3 exceptions, or 3 runs whose worker was killed, or one timeout.
+- Accepted: the same feed synced twice side by side (a job waiting over 4,500 seconds, or a retry) is serialised by the feed row lock, but the older download can be applied last, until the next sync.
 - The dashboard has no login: it answers only with `APP_ENV=local` and the host `localhost`, `127.0.0.1` or `[::1]`. This is not authentication. It loads a stylesheet from `fonts.bunny.net`.
 - Each sync attempt that ends in the process logs one `Feed sync finished.` line: `feed_id`, `result` (`imported`, `failed`, `discarded`, `stopped`), `duration_ms` (null when stopped) and, when failed or discarded, `reason` (only a `FeedImportException` message). It holds no URL, host, UID or feed text. A `FeedImportException` is not reported with a trace.
 - Accepted: no line for a feed already gone when the job starts, or for a killed attempt followed by a successful one; a rare double line (timeout between the line and job completion); a timeout during clean-up logs `stopped` although the import is committed; a removed feed whose job times out logs `stopped`.
