@@ -29,7 +29,7 @@ class LinkHidingExceptionHandler extends Handler
      */
     private function hideLink(Throwable $e): Throwable
     {
-        if (! $e instanceof ExceptionInterface || preg_match('#(https?|webcal)://#i', $e->getMessage()) !== 1) {
+        if (! $e instanceof ExceptionInterface || preg_match('#(https?|webcals?)://#i', $e->getMessage()) !== 1) {
             return $e;
         }
 
