@@ -321,8 +321,9 @@ curl -H "Authorization: Bearer $API_TOKEN" -H 'Accept: application/json' http://
 - `DELETE` is permanent and asks nothing. Deleting a property removes its feeds, bookings and conflicts; deleting a feed removes its bookings and their conflicts.
 - A new or changed link is downloaded at the next scheduled sync. A feed's `last_synced_at` and `last_error` say how that went.
 - Lists hold 50 entries a page; use `?page=2`.
-- One IPv4 address, or one IPv6 /64, may send 60 requests a minute, whatever the token. The count is exact under parallel requests only when the rate limiter's cache store is Redis (`CACHE_STORE=redis`).
+- One IPv4 address, or one IPv6 /64, may send 60 requests a minute, whatever the token. Requests whose address is missing or invalid share one such allowance. Two exceptions to the count: the count is exact under parallel requests only when the rate limiter's cache store is Redis (`CACHE_STORE=redis`), and even then a request stamped just before a new window starts that reaches Redis after it resets the count, so more than 60 can pass.
 - Changing a property's timezone leaves the stored dates until the next successful sync.
+- Before deploying to Laravel Cloud, or behind any other proxy, check the proxy chain: which proxies are trusted, and that `$request->ip()` is the caller's address. A proxy's address would put all callers in one allowance, and an address the caller can choose (test with a forged `X-Forwarded-For`) would avoid the limit.
 
 ### Bookings and double bookings
 
