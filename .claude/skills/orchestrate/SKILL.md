@@ -12,7 +12,7 @@ Deliver issue #$ARGUMENTS. You are the orchestrator: delegate the work to agents
 - Start by reading the issue and `board.sh status <issue>`. Resume from that column; do not redo finished steps. An issue with no card gets `board.sh add` first.
 - One issue at a time (agents share one working tree). Stop if `git status` shows changes to tracked files.
 - Give each agent the issue number, PR number and the findings it needs; it cannot see this conversation.
-- Spend little: ask agents for short reports, and do a check or a small edit yourself when that is a few tool calls.
+- Spend little: ask agents for short reports, and do a check or a small edit yourself when that is a few tool calls. An edit made after review goes through review again.
 - After 3 failed rounds in any loop, stop and ask the user. Ask too when a question is the owner's to decide.
 
 ## 0. Size
@@ -33,8 +33,8 @@ If an S change turns out not to be S, say so and continue as M.
 For S, do steps 1, 4 and 5 only.
 1. Move to **Grooming In Progress**.
 2. `solution-architect` proposes; `laravel-developer` checks feasibility and effort.
-3. `challenger` reviews. On NEEDS_REVISION, send findings back to the architect. Add `security-analyst` if the change handles URLs, feeds, secrets or the API.
-4. Once APPROVED, post on the issue: approach, acceptance criteria, effort, and what the challenge changed.
+3. `challenger` reviews. On NEEDS_REVISION, send findings back to the architect. Add `security-analyst` if the security trigger applies.
+4. Once APPROVED (S: once your note is written), post on the issue: size, approach, acceptance criteria, effort, and what the challenge changed, if there was one.
 5. Move to **Todo**.
 
 ## 2. Development
