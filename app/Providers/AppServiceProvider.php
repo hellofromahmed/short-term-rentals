@@ -3,13 +3,17 @@
 namespace App\Providers;
 
 use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\Request;
 use Illuminate\Queue\Events\WorkerStarting;
+use Illuminate\Routing\Middleware\ThrottleRequests;
+use Illuminate\Routing\Middleware\ThrottleRequestsWithRedis;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Laravel\Horizon\Horizon;
 use Laravel\Horizon\WorkerCommandString;
+use Symfony\Component\HttpFoundation\IpUtils;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -21,7 +25,7 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        $this->countRequestsAtomicallyInRedis();
     }
 
     /**
@@ -36,11 +40,33 @@ class AppServiceProvider extends ServiceProvider
     }
 
     /**
-     * Per address, and counted before the token is checked, which slows guessing.
+     * The stock middleware checks the count and then raises it, so requests sent at once can all pass
+     * the check. With a Redis store, one script does both. Other stores keep the stock middleware.
+     * The config is read when the middleware is resolved, so that tests can change the store.
+     */
+    private function countRequestsAtomicallyInRedis(): void
+    {
+        $this->app->bind(ThrottleRequests::class, function (Application $app): ThrottleRequests {
+            $store = config('cache.limiter') ?? config('cache.default');
+
+            return config("cache.stores.{$store}.driver") === 'redis'
+                ? $app->make(ThrottleRequestsWithRedis::class)
+                : $app->build(ThrottleRequests::class);
+        });
+    }
+
+    /**
+     * Counted before the token is checked, which slows guessing. An IPv4 address counts by itself,
+     * also when written as IPv6. Other IPv6 addresses count by their /64, as one host can use any
+     * address in it. Requests without an address share one allowance.
      */
     private function limitApiRequests(): void
     {
-        RateLimiter::for('api', fn (Request $request): Limit => Limit::perMinute(60)->by($request->ip()));
+        RateLimiter::for('api', function (Request $request): Limit {
+            $address = (string) $request->ip();
+
+            return Limit::perMinute(60)->by($address === '' ? '' : IpUtils::anonymize($address, 0, 8));
+        });
     }
 
     /**

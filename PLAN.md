@@ -69,7 +69,7 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 
 ## API rules
 - One bearer token (`API_TOKEN`, at least 32 characters) protects every route under `/api`; there are no accounts. It may delete properties and feeds permanently and set the host's email address.
-- 60 requests a minute per IP address, counted before the token is checked.
+- 60 requests a minute per IPv4 address or IPv6 /64, counted before the token is checked. The count is exact under parallel requests only with a Redis store.
 - No response holds a feed link, its hash, a booking UID or an email address. Errors have fixed messages, and the log gets only the exception class, file and line.
 - A feed link and property fields are read from the request body only. No other origin is allowed (CORS).
 - Creating a property, adding a feed and both changes refuse a multipart body, because PHP applies a cut-off one as if it were complete.
