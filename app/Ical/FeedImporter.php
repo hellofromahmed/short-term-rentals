@@ -24,6 +24,9 @@ class FeedImporter
     /** One file holds at most 2,000 events, so only kept bookings can take a feed this far. */
     private const MAX_UPCOMING_BOOKINGS = 4000;
 
+    private const CHANGED_OR_REMOVED_MESSAGE =
+        'The feed changed or was removed while it was syncing, so nothing was imported.';
+
     private const SKIP_DESCRIPTIONS = [
         'without_id' => 'without a usable ID',
         'long_id' => 'with an ID over 512 bytes',
@@ -79,8 +82,13 @@ class FeedImporter
     {
         $name = $feed->property()->value('timezone');
 
+        // The column is required, so null means the property was removed, and its feeds with it.
+        if ($name === null) {
+            throw new FeedImportException(self::CHANGED_OR_REMOVED_MESSAGE);
+        }
+
         try {
-            return new DateTimeZone((string) $name);
+            return new DateTimeZone($name);
         } catch (Throwable) {
             throw new FeedImportException('The property timezone is not valid.');
         }
@@ -105,9 +113,7 @@ class FeedImporter
         $lockedFeed = Feed::query()->lockForUpdate()->find($feed->getKey());
 
         if ($lockedFeed === null || $lockedFeed->url_hash !== $feed->url_hash) {
-            throw new FeedImportException(
-                'The feed changed or was removed while it was syncing, so nothing was imported.',
-            );
+            throw new FeedImportException(self::CHANGED_OR_REMOVED_MESSAGE);
         }
 
         $today = CarbonImmutable::now($timezone)->toDateString();

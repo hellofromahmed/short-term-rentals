@@ -81,7 +81,9 @@ class FeedSync extends Command
 
     private function sync(FeedSynchronizer $synchronizer, Feed $feed): bool
     {
-        $label = "Feed {$feed->id} (".OutputFormatter::escape($feed->property->name).')';
+        // The property may have been removed since the feed was read.
+        $name = $feed->property?->name;
+        $label = "Feed {$feed->id}".($name === null ? '' : ' ('.OutputFormatter::escape($name).')');
 
         try {
             $result = $synchronizer->sync($feed);
@@ -108,8 +110,8 @@ class FeedSync extends Command
             $result->skipped,
         ));
 
-        // The importer wrote its notes on its own instance of the feed.
-        $notes = $feed->refresh()->last_error;
+        // The importer wrote its notes on its own instance of the feed. The feed may be gone by now.
+        $notes = Feed::query()->whereKey($feed->getKey())->value('last_error');
 
         if ($notes !== null) {
             $this->line($notes);
