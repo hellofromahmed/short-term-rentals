@@ -37,6 +37,44 @@ class FeedScheduleTest extends TestCase
         $this->assertSame('0 * * * *', $event->expression);
     }
 
+    public function test_batches_are_pruned_hourly(): void
+    {
+        $event = $this->scheduled('queue:prune-batches --hours=168 --unfinished=168 --cancelled=168');
+
+        $this->assertSame('0 * * * *', $event->expression);
+    }
+
+    #[DataProvider('invalidLimits')]
+    public function test_an_invalid_host_rate_limit_warns_on_each_run_without_the_value(string $limit): void
+    {
+        Log::spy();
+        config(['feeds.host_rate_limit' => $limit]);
+        $this->rebuildSchedule('15');
+        $event = $this->scheduled('feed:sync --queue');
+        Log::shouldNotHaveReceived('warning');
+
+        $event->callBeforeCallbacks($this->app);
+        $event->callBeforeCallbacks($this->app);
+
+        Log::shouldHaveReceived('warning')
+            ->with('FEED_HOST_RATE_LIMIT is not valid, so each feed host gets 10 syncs per 10 seconds.')
+            ->twice();
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function invalidLimits(): array
+    {
+        return [
+            'empty' => [''],
+            'zero' => ['0'],
+            'negative' => ['-5'],
+            'text' => ['many'],
+            'too large' => ['1001'],
+        ];
+    }
+
     #[DataProvider('intervals')]
     public function test_the_configured_interval_sets_the_schedule(string $minutes, string $cron): void
     {

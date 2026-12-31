@@ -22,7 +22,8 @@ class WorkerMemoryTest extends TestCase
 
     public function test_one_worker_imports_the_heaviest_accepted_feed_twenty_times(): void
     {
-        config(['queue.default' => 'database']);
+        // Every feed is on one host, whose limit would otherwise hold half of them back.
+        config(['queue.default' => 'database', 'feeds.host_rate_limit' => self::IMPORTS]);
         $contents = $this->heaviestCalendar();
         $this->assertLessThanOrEqual(1024 * 1024, strlen($contents));
         Http::fake(['*' => Http::response($contents)]);

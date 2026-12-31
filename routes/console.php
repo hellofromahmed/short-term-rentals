@@ -1,5 +1,6 @@
 <?php
 
+use App\Ical\FeedHostRateLimit;
 use App\Ical\SyncInterval;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
@@ -23,6 +24,13 @@ if ($syncCron === null) {
     $sync->before(fn () => Log::warning('FEED_SYNC_INTERVAL is not valid, so feeds sync every 15 minutes.'));
 }
 
+if (FeedHostRateLimit::parse(config('feeds.host_rate_limit')) === null) {
+    // The value is left out here too.
+    $sync->before(fn () => Log::warning(
+        'FEED_HOST_RATE_LIMIT is not valid, so each feed host gets 10 syncs per 10 seconds.',
+    ));
+}
+
 // Emails hosts about conflicts that have waited long enough. A run that is missed or fails is made
 // good by the next one, because unsent conflicts stay unsent.
 Schedule::command('conflict:notify')->everyFiveMinutes()->withoutOverlapping(5);
@@ -33,3 +41,6 @@ Schedule::command('horizon:snapshot')->everyFiveMinutes()->withoutOverlapping(5)
 
 // Hourly, because a local machine is often asleep at any fixed time of day.
 Schedule::command('queue:prune-failed --hours=168')->hourly();
+
+// The rows of the batches that syncs are queued in. A batch with a failed sync is never finished.
+Schedule::command('queue:prune-batches --hours=168 --unfinished=168 --cancelled=168')->hourly();

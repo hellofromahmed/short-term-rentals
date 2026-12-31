@@ -15,4 +15,17 @@ return [
 
     'sync_interval' => env('FEED_SYNC_INTERVAL', 15),
 
+    /*
+    |--------------------------------------------------------------------------
+    | Rate Limit Per Feed Host
+    |--------------------------------------------------------------------------
+    |
+    | How many queued syncs one feed host gets in 10 seconds: a whole number
+    | from 1 to 1000. Any other value counts as 10, and the scheduler logs a
+    | warning on each run.
+    |
+    */
+
+    'host_rate_limit' => env('FEED_HOST_RATE_LIMIT', 10),
+
 ];

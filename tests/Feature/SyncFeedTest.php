@@ -74,7 +74,9 @@ class SyncFeedTest extends TestCase
         $stored = DB::table('jobs')->value('payload');
         $payload = json_decode($stored, true);
         $worker = config('horizon.defaults.sync.timeout');
-        $this->assertSame(3, $payload['maxTries']);
+        $this->assertSame(0, $payload['maxTries']);
+        $this->assertSame(3, $payload['maxExceptions']);
+        $this->assertTrue($payload['countCrashesAsExceptions']);
         $this->assertSame('60,300', $payload['backoff']);
         $this->assertSame(55, $payload['timeout']);
         $this->assertTrue($payload['failOnTimeout']);

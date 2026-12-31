@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Console\Commands\Concerns\ReadsFeedInput;
 use App\Ical\FeedImportException;
+use App\Ical\FeedSyncDispatcher;
 use App\Ical\FeedSynchronizer;
 use App\Ical\ImportResult;
 use App\Jobs\SyncFeed;
@@ -27,7 +28,7 @@ class FeedSync extends Command
 {
     use ReadsFeedInput;
 
-    public function handle(FeedSynchronizer $synchronizer): int
+    public function handle(FeedSynchronizer $synchronizer, FeedSyncDispatcher $dispatcher): int
     {
         $argument = $this->argument('feed');
 
@@ -43,14 +44,17 @@ class FeedSync extends Command
             }
 
             if ($this->option('queue')) {
-                return $this->request([$feed]);
+                // The job is unique per feed, so a request for a feed already waiting adds nothing.
+                SyncFeed::dispatch($feed->id);
+
+                return $this->reportRequested(1);
             }
 
             return $this->sync($synchronizer, $feed) ? self::SUCCESS : self::FAILURE;
         }
 
         if ($this->option('queue')) {
-            return $this->request(Feed::query()->lazyById());
+            return $this->reportRequested($dispatcher->dispatch(Feed::query()->lazyById()));
         }
 
         $synced = $failed = 0;
@@ -66,20 +70,8 @@ class FeedSync extends Command
         return $failed === 0 ? self::SUCCESS : self::FAILURE;
     }
 
-    /**
-     * The job is unique per feed, so a request for a feed that is already waiting adds nothing.
-     *
-     * @param  iterable<Feed>  $feeds
-     */
-    private function request(iterable $feeds): int
+    private function reportRequested(int $requested): int
     {
-        $requested = 0;
-
-        foreach ($feeds as $feed) {
-            SyncFeed::dispatch($feed->id);
-            $requested++;
-        }
-
         $this->line($requested === 0
             ? 'There are no feeds yet.'
             : "Sync requested for {$requested} ".Str::plural('feed', $requested).'.');

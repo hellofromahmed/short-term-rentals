@@ -14,6 +14,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Queue\MaxAttemptsExceededException;
 use Illuminate\Queue\TimeoutExceededException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
@@ -186,8 +187,10 @@ class SyncLogTest extends TestCase
         config(['queue.default' => 'database']);
         $feed = $this->feed();
         SyncFeed::dispatch($feed->id);
-        // What three workers that were killed leave behind.
-        DB::table('jobs')->update(['attempts' => 3]);
+        // What three workers that were killed leave behind: two counted crashes and the third marker.
+        $uuid = json_decode(DB::table('jobs')->value('payload'), true)['uuid'];
+        Cache::put("job-exceptions:{$uuid}", 2);
+        Cache::put("job-processing:{$uuid}", true);
 
         $this->artisan('queue:work', ['--once' => true, '--sleep' => 0])->assertSuccessful();
 
