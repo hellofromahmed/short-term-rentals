@@ -58,6 +58,8 @@ jobs:
       DB_DATABASE: testing
       DB_USERNAME: ci
       DB_PASSWORD: ci-throwaway
+      # The only way to run the tests on MySQL (tests/bootstrap.php).
+      TEST_DB_CONNECTION: mysql
       EXPECTED_DB_DRIVER: mysql
     steps:
       - uses: actions/checkout@v7
