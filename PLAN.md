@@ -68,7 +68,8 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 - 60 requests a minute per IP address, counted before the token is checked.
 - No response holds a feed link, its hash, a booking UID or an email address. Errors have fixed messages, and the log gets only the exception class, file and line.
 - A feed link and property fields are read from the request body only. No other origin is allowed (CORS).
-- A property change needs at least one of `name`, `timezone`, `email` in a JSON or urlencoded body. Multipart is refused there, because PHP applies a cut-off multipart body as if it were complete.
+- Creating a property, adding a feed and both changes refuse a multipart body, because PHP applies a cut-off one as if it were complete.
+- A property change needs at least one of `name`, `timezone`, `email` in a JSON or urlencoded body.
 - Lists hold 50 entries a page. Bookings are `upcoming` (default: not cancelled, ending after today in the property timezone) or `all`, ordered by start date then ID.
 - Conflicts are `open` (default: unresolved, neither stay cancelled or ended; the overlap is not checked again), `resolved` (`resolved_at` set) or `all`, ordered by ID.
 

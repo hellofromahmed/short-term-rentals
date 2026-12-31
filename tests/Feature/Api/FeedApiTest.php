@@ -202,6 +202,95 @@ class FeedApiTest extends ApiTestCase
         $this->assertSame(self::URL, Feed::sole()->url);
     }
 
+    #[DataProvider('multipartTypes')]
+    public function test_multipart_is_refused_and_changes_nothing(string $contentType): void
+    {
+        $feed = $this->syncedFeed();
+        Booking::factory()->for($feed)->create();
+        $before = $this->storedRows();
+        $link = ['url' => self::URL];
+
+        $responses = [
+            $this->send('POST', "api/properties/{$feed->property_id}/feeds", $contentType, parameters: $link),
+            $this->send('PATCH', "api/feeds/{$feed->id}", $contentType, parameters: $link),
+        ];
+
+        foreach ($responses as $response) {
+            $response->assertUnprocessable()
+                ->assertJsonPath('errors.body', ['Send a JSON or urlencoded body, not multipart.']);
+            $this->assertHoldsNoLink($response);
+        }
+
+        $this->assertEquals($before, $this->storedRows());
+        $this->assertSame([], $this->logged);
+    }
+
+    public function test_multipart_that_php_could_not_parse_is_refused(): void
+    {
+        $feed = $this->syncedFeed();
+        $before = $this->storedRows();
+
+        $responses = [
+            $this->send('POST', "api/properties/{$feed->property_id}/feeds", 'multipart/form-data', self::URL),
+            $this->send('PATCH', "api/feeds/{$feed->id}", 'multipart/form-data', self::URL),
+        ];
+
+        foreach ($responses as $response) {
+            $response->assertUnprocessable()->assertJsonValidationErrors(['body', 'url']);
+            $this->assertHoldsNoLink($response);
+        }
+
+        // The `_method` field of such a body is not seen, so it stays a POST.
+        $this->send('POST', "api/feeds/{$feed->id}", 'multipart/form-data', '_method=PATCH')
+            ->assertMethodNotAllowed();
+        $this->assertEquals($before, $this->storedRows());
+    }
+
+    #[DataProvider('overrides')]
+    public function test_an_overridden_method_does_not_let_multipart_through(
+        array $headers,
+        array $parameters,
+    ): void {
+        $feed = $this->syncedFeed();
+        $before = $this->storedRows();
+
+        $response = $this->send(
+            'POST',
+            "api/feeds/{$feed->id}",
+            'multipart/form-data; boundary=x',
+            parameters: ['url' => self::URL, ...$parameters],
+            headers: $headers,
+        )->assertUnprocessable()->assertJsonValidationErrors('body');
+
+        $this->assertHoldsNoLink($response);
+        $this->assertEquals($before, $this->storedRows());
+    }
+
+    public function test_401_and_404_come_before_the_body_check(): void
+    {
+        $type = 'multipart/form-data; boundary=x';
+
+        $this->send('POST', 'api/properties/999/feeds', $type)->assertNotFound();
+        $this->send('PATCH', 'api/feeds/999', $type)->assertNotFound();
+
+        $this->withToken('wrong');
+        $this->send('POST', 'api/properties/999/feeds', $type)->assertUnauthorized();
+        $this->send('PATCH', 'api/feeds/999', $type)->assertUnauthorized();
+    }
+
+    public function test_an_urlencoded_body_creates_and_changes(): void
+    {
+        $property = Property::factory()->create();
+        $type = 'application/x-www-form-urlencoded';
+
+        $this->send('POST', "api/properties/{$property->id}/feeds", $type, parameters: ['url' => self::URL])
+            ->assertCreated();
+        $this->send('PATCH', 'api/feeds/'.Feed::sole()->id, $type, parameters: ['url' => self::URL.'&t=2'])
+            ->assertOk();
+
+        $this->assertSame(self::URL.'&t=2', Feed::sole()->url);
+    }
+
     public function test_lists_the_feeds_of_one_property_fifty_a_page(): void
     {
         $property = Property::factory()->create();
@@ -291,6 +380,17 @@ class FeedApiTest extends ApiTestCase
     public function test_a_booking_never_shows_its_uid(): void
     {
         $this->assertArrayNotHasKey('uid', Booking::factory()->create()->toArray());
+    }
+
+    /**
+     * @return array<string, list<object>>
+     */
+    private function storedRows(): array
+    {
+        return [
+            'feeds' => DB::table('feeds')->orderBy('id')->get()->all(),
+            'bookings' => DB::table('bookings')->orderBy('id')->get()->all(),
+        ];
     }
 
     private function syncedFeed(): Feed
