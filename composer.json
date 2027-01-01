@@ -1,12 +1,12 @@
 {
     "$schema": "https://getcomposer.org/schema.json",
-    "name": "laravel/laravel",
+    "name": "hellofromahmed/short-term-rentals",
     "type": "project",
-    "description": "The skeleton application for the Laravel framework.",
-    "keywords": ["laravel", "framework"],
+    "description": "Imports the iCal feeds of a short-term rental, detects double bookings and emails the host.",
+    "keywords": ["ical", "calendar", "short-term-rentals", "double-booking"],
     "license": "MIT",
     "require": {
-        "php": "^8.3",
+        "php": "^8.4.1",
         "laravel/framework": "^13.17",
         "laravel/horizon": "^5.52",
         "laravel/tinker": "^3.0",

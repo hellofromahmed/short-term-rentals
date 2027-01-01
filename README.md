@@ -2,13 +2,30 @@
 
 A host who lists one property on several sites can get double-booked. This app imports the iCal feeds, detects overlapping bookings and emails the host. It is built with Laravel and queues. See [PLAN.md](PLAN.md) for the scope.
 
-**Status:** early development. You can add properties and manage their feeds by command or through a [JSON API](#json-api), which also lists bookings and double bookings, and import the bookings by command. Feeds are synced on a schedule. Overlapping bookings are detected after a sync, and the host is emailed about new ones. Email goes to a local fake inbox only.
+You can add properties and manage their feeds by command or through a [JSON API](#json-api), which also lists bookings and double bookings. Feeds are synced on a schedule, or by command. Overlapping bookings are detected after a sync, and the host is emailed about new ones. As set up here, email goes to a local fake inbox only.
+
+It is licensed under the [MIT licence](LICENSE).
 
 ## Run it locally
 
-[Laravel Sail](https://laravel.com/docs/sail) runs the app, MySQL 8.4, Redis, [Laravel Horizon](https://laravel.com/docs/horizon) for the queue workers and a scheduler in Docker. You need Docker with Compose, plus PHP 8.4.1+ and Composer on your machine for the first install. On Windows, run everything inside WSL2.
+[Laravel Sail](https://laravel.com/docs/sail) runs the app, MySQL 8.4, Redis, [Laravel Horizon](https://laravel.com/docs/horizon) for the queue workers and a scheduler in Docker. This setup is for local development only. Ports are published on `127.0.0.1`, and the database credentials in `.env.example` are throwaway values. Never expose it with `sail share`. See [deployment notes](#deployment-notes).
 
-This setup is for local development only. Ports are published on `127.0.0.1`, and the database credentials in `.env.example` are throwaway values. Never expose it with `sail share`.
+### Requirements
+
+- Git and Docker with Compose.
+- For the first install, on your machine: PHP 8.4.1+ with the `dom`, `mbstring`, `pcntl`, `posix`, `simplexml`, `xml`, `xmlreader` and `xmlwriter` extensions, Composer, and `unzip` for Composer to unpack packages with.
+- On Windows, run everything inside WSL2.
+
+`composer check-platform-reqs --lock`, run in the project directory, says what your PHP is missing.
+
+### Get the code
+
+The repository is private, so you need access to it to clone it.
+
+```bash
+git clone https://github.com/hellofromahmed/short-term-rentals.git
+cd short-term-rentals
+```
 
 ### First run
 
@@ -27,35 +44,20 @@ The `queue` service runs Horizon, whose workers keep the app loaded. After chang
 
 All services come back by themselves after Docker or the computer restarts. `vendor/bin/sail stop` is the off switch: what you stopped stays off until the next `vendor/bin/sail up -d`. This needs Docker itself to start at boot; if it does not, start Docker and, should the services not return, run `vendor/bin/sail up -d`.
 
-### Upgrading an existing checkout
+**Run `vendor/bin/sail stop` before you check out code you have not reviewed.** The scheduler runs the checked-out files every minute, and the stack returns after a reboot, so that code would run without any command from you, with access to `.env`, `APP_KEY` (and so the stored feed links) and the database.
 
-1. Set `LOG_STACK=daily` in your `.env`. An `.env` that says `single` keeps writing one log file that is never rotated.
-2. Run `vendor/bin/sail up -d` once. It adds the `scheduler` service and applies the restart policy.
-3. Run `vendor/bin/sail restart queue scheduler`.
+### Updating
 
-The old `storage/logs/laravel.log` is left in place; delete it when you no longer need it. Feeds are then fetched without any command from you.
-
-After updating the code, also run `vendor/bin/sail artisan migrate` and `vendor/bin/sail restart queue scheduler`. Until new columns exist, `conflict:notify` fails.
-
-#### Upgrading to Horizon
-
-Install the new packages before anything restarts the worker, or the `queue` service keeps restarting until they are there:
+With the stack running (`vendor/bin/sail up -d` starts it if you stopped it), install the packages before anything restarts, and copy any new keys from `.env.example` into your `.env`:
 
 ```bash
+git pull
 vendor/bin/sail composer install
-vendor/bin/sail up -d                  # recreates the queue service, which now runs Horizon
+# add new .env keys from .env.example
+vendor/bin/sail up -d
+vendor/bin/sail artisan migrate
+vendor/bin/sail restart queue scheduler
 ```
-
-Do not `queue:retry` conflict jobs (`DetectConflicts`, `SendConflictEmail`) that failed before the upgrade: they would run on the `default` queue, beside the `conflicts` worker.
-
-### Turning on conflict emails in an existing checkout
-
-Do this in order, before you give any property an address:
-
-1. In your `.env`, set `MAIL_MAILER=smtp`, `MAIL_HOST=mailpit` and `MAIL_PORT=1025`. The old `log` mailer writes mail into the log files, so conflict emails are not sent with it.
-2. Run `vendor/bin/sail up -d` (it adds the `mailpit` service), `vendor/bin/sail artisan migrate` and `vendor/bin/sail restart queue scheduler`.
-3. Check that `vendor/bin/sail artisan config:show mail.default` says `smtp`.
-4. Only then set addresses with `property:email`.
 
 ### Queue workers and the Horizon dashboard
 
@@ -70,7 +72,7 @@ The single `conflicts` process means a property is never checked while an email 
 
 The dashboard is at http://localhost:8000/horizon. It shows the workers, the waiting and finished jobs and the failed jobs, which you can retry there.
 
-- There is no login. It answers only when `APP_ENV=local` **and** you open it as `localhost`, `127.0.0.1` or `[::1]`; every other request gets 403. This stops a web page from reaching it under a name of its own, but it is **not authentication**: anything that can reach the port can view and retry jobs. So it does not work from another device or on a hosted server.
+- There is no login. It answers only when `APP_ENV=local` **and** you open it as `localhost`, `127.0.0.1` or `[::1]`; every other request gets 403. This stops a web page from reaching it under a name of its own, but it is **not authentication**: with `APP_ENV=local`, anything that can reach the app port and send `Host: localhost` can read job payloads and exception text, retry jobs and edit monitored tags, and the API token does not protect it. With any other `APP_ENV`, `/horizon` answers 403. See [deployment notes](#deployment-notes).
 - A retry from the dashboard leaves the job's row in `vendor/bin/sail artisan queue:failed`. `vendor/bin/sail artisan queue:retry` removes that row, but the dashboard keeps its own entry. The two lists can differ for up to 7 days, and a job can be retried twice, which is safe: running a job again changes nothing that is already done.
 - Horizon keeps job payloads and exception text in Redis for up to 7 days. Jobs carry only IDs.
 - The dashboard page loads a font stylesheet from `fonts.bunny.net`.
@@ -89,58 +91,6 @@ vendor/bin/sail npm run build          # or: vendor/bin/sail npm run dev
 
 If port 8000 is taken, set `APP_PORT` (and `APP_URL` to match) in `.env`, for example `APP_PORT=8080`, then run `vendor/bin/sail up -d` and `vendor/bin/sail restart queue scheduler`. `VITE_PORT` does the same for the Vite server (default 5173).
 
-### Already have a `.env`?
-
-Do not run the `cp` step above, which would overwrite it. Run `composer install`, then copy these values into your `.env`. Without `APP_PORT`, Sail publishes the app on port 80.
-
-```dotenv
-APP_URL=http://localhost:8000
-APP_PORT=8000
-DB_CONNECTION=mysql
-DB_HOST=mysql
-DB_PORT=3306
-DB_DATABASE=laravel
-DB_USERNAME=sail
-DB_PASSWORD=password
-QUEUE_CONNECTION=redis
-CACHE_STORE=redis
-REDIS_HOST=redis
-LOG_STACK=daily
-MAIL_MAILER=smtp
-MAIL_HOST=mailpit
-MAIL_PORT=1025
-```
-
-Then start the stack and migrate the MySQL database. Data in an earlier SQLite database is not copied.
-
-```bash
-vendor/bin/sail up -d
-vendor/bin/sail artisan key:generate   # only if APP_KEY is empty
-vendor/bin/sail restart queue scheduler
-vendor/bin/sail artisan migrate
-```
-
-### Agent tooling
-
-[Laravel Boost](https://laravel.com/docs/boost) provides the guidelines in `CLAUDE.md` and an MCP server (`.mcp.json`). The server runs inside Sail, so start it with `vendor/bin/sail up -d` first.
-
-The guidelines block in `CLAUDE.md` is generated. Do not edit it: change the files in `.ai/guidelines/`, regenerate, and commit the result.
-
-```bash
-vendor/bin/sail artisan boost:update --no-discover
-```
-
-`config/boost.php` turns these off for every machine, whatever `.env` says:
-
-- project rules and the `record-rule` tool
-- the `tinker` and `browser-logs` tools
-- the browser logs watcher
-- the generated test-enforcement guideline
-- the `infer-conventions` skill
-- custom executable paths
-
-Use only fake data locally, because Boost's database and log tools put rows and logs into agent context.
-
 ## Usage
 
 With the stack running and the database migrated, add a property, give it a feed and import the bookings.
@@ -151,7 +101,7 @@ vendor/bin/sail artisan feed:add 1                                   # 1 is the 
 vendor/bin/sail artisan feed:sync 1                                  # 1 is the feed ID; omit it to sync all feeds
 ```
 
-A feed URL is a secret, so `feed:add` asks for it at a hidden prompt. Do not put it on the command line. It must start with `http://` or `https://`, for example `https://calendar.example.com/sea-view.ics`.
+A feed URL is a secret, so `feed:add` asks for it at a hidden prompt. Do not put it on the command line. It must start with `http://` or `https://`, for example `https://calendar.example.com/sea-view.ics`. Use the `https://` link where the site offers one: an `http://` link sends the secret URL unencrypted on every sync.
 
 The command also reads the URL from standard input. If you use a file, keep it outside the repository and delete it afterwards. Create it with an editor, never with `echo URL > file`, which puts the URL in your shell history. `umask 077` keeps the new file private to you:
 
@@ -288,7 +238,7 @@ The API manages properties and feeds, and lists bookings and double bookings. Ev
 openssl rand -hex 32
 ```
 
-While `API_TOKEN` is empty or shorter than 32 characters, every request is refused. To revoke a token, replace it.
+While `API_TOKEN` is empty or shorter than 32 characters, every request is refused. To revoke a token, replace it. While Redis is down, every API request answers 500.
 
 Send it as a bearer token. The command below reads it from a variable, so it does not end up in your shell history:
 
@@ -323,7 +273,7 @@ curl -H "Authorization: Bearer $API_TOKEN" -H 'Accept: application/json' http://
 - Lists hold 50 entries a page; use `?page=2`.
 - One IPv4 address, or one IPv6 /64, may send 60 requests per one-minute window, whatever the token. Requests whose address is missing or invalid share one such allowance. A burst that spans two windows can pass up to 120 in a few seconds. More than the limit can also pass in two cases: with parallel requests when the rate limiter's cache store is not Redis (`CACHE_STORE=redis`), and with Redis when a request stamped just before a new window reaches Redis after that window has started, which restarts the count.
 - Changing a property's timezone leaves the stored dates until the next successful sync.
-- Before deploying to Laravel Cloud, or behind any other proxy, check the proxy chain: which proxies are trusted, and that `$request->ip()` is the caller's address. A proxy's address would put all callers in one allowance, and an address the caller can choose (test with a forged `X-Forwarded-For`) would avoid the limit.
+- Before deploying behind a proxy, [check the proxy chain](#deployment-notes).
 
 ### Bookings and double bookings
 
@@ -356,77 +306,23 @@ vendor/bin/sail bin pint --test        # Laravel code style; drop --test to fix
 vendor/bin/sail composer audit         # known vulnerabilities in dependencies
 ```
 
-Tests use in-memory SQLite, whatever `DB_*` variables your shell exports. Only `TEST_DB_CONNECTION=mysql` runs them on MySQL. `EXPECTED_DB_DRIVER=mysql` tells `DatabaseDriverTest` that MySQL is expected, so a MySQL run needs both. For a run on the host, set both on the command itself (do not put them in `.env`, and do not `export` them, or later test runs in that shell also use MySQL). The host needs a MySQL it can reach: the one in Sail publishes no port, so use the Sail command below for that one, or set `DB_HOST` (and the port and credentials if needed) to another server:
+Tests use in-memory SQLite. To run them on MySQL, and for the checks CI runs, see [docs/development.md](docs/development.md#tests-on-mysql).
 
-```bash
-TEST_DB_CONNECTION=mysql EXPECTED_DB_DRIVER=mysql php artisan test
-```
+## Deployment notes
 
-Sail does not forward your shell's variables, so `vendor/bin/sail test` stays on SQLite. In Sail, pass both to the container:
+Nothing is deployed, and `compose.yaml` is for development only. Before you run the app anywhere others can reach it:
 
-```bash
-vendor/bin/sail exec -u sail -e TEST_DB_CONNECTION=mysql -e EXPECTED_DB_DRIVER=mysql laravel.test php artisan test
-```
-
-A MySQL run erases the database it uses: `testing`, or `TEST_DB_DATABASE`, never `DB_DATABASE`. Host, port and credentials still come from `DB_*`. The database must already exist and the `DB_USERNAME` user needs access to it.
-
-Sail creates `testing` and gives that user access when it first creates the MySQL volume. If your volume is older, run these two commands once. They keep your data:
-
-```bash
-vendor/bin/sail up -d
-vendor/bin/sail exec mysql bash /docker-entrypoint-initdb.d/10-create-testing-database.sh
-```
-
-GitHub Actions runs the tests, PHPCS, Pint and `composer audit --locked` on pull requests and pushes to `develop` and `trunk`. An advisory published for a locked package fails the audit check, even on a change that touches no dependency.
-
-## Delivery process
-
-Work is tracked on the [delivery board](https://github.com/users/hellofromahmed/projects/2) and run by [Claude Code](https://claude.com/claude-code) agents from `.claude/`.
-
-### Commands
-
-| Command | What it does |
-|---|---|
-| `/create-issue <idea>` | Creates a GitHub issue in Needs Grooming |
-| `/orchestrate <issue number>` | Takes one issue from grooming to Done |
-| `/release <version>` | Opens the release PR; after it is merged, publishes the release |
-
-The commands need the GitHub CLI (`gh`) signed in with the `repo` and `project` scopes.
-
-### Board
-
-The orchestrator first decides the issue's size. **S** (a few files, obvious approach, easy to revert) gets a short grooming note and code review only, with no architect, challenger, test plan or QA. **M or larger** goes through every step below. A change that handles feeds, secrets or the API also gets a security review, whatever its size. When unsure, it is M.
-
-Every new issue lands in **Needs Grooming**, however it was created. After that the orchestrator moves it, and comments on the issue at each move.
-
-| Column | What happens |
-|---|---|
-| Needs Grooming | Waiting |
-| Grooming In Progress | The architect proposes an approach, the developer checks effort, the challenger pushes back until it approves. Security joins for feeds, secrets or the API |
-| Todo | Approach, acceptance criteria and effort are posted on the issue |
-| In Progress | The developer branches from `develop` and opens a draft PR. QA posts the test plan on the issue meanwhile |
-| Ready for Review | PR open and CI green |
-| Review In Progress | The code reviewer (and security) post a verdict on the PR. Changes requested goes back to In Progress |
-| Ready for QA | Review approved |
-| QA In Progress | QA runs the test plan and posts results on the PR. Rejected goes back to In Progress, then through review again |
-| QA Done | PR marked ready. Follow-up issues are opened from review and QA comments. **The orchestrator waits for the owner to check and approve the merge** |
-| Done | Merged into `develop` and the issue closed |
-
-Approve the merge by replying in the Claude Code chat. Claude Code also asks for permission before running `gh pr merge` (`.claude/settings.json`).
-
-After three failed rounds in any loop, the orchestrator stops and asks the owner.
-
-### Team
-
-Product manager, solution architect, challenger, Laravel developer, DevOps engineer, code reviewer, security analyst, QA engineer and docs engineer. Each is defined in `.claude/agents/`.
-
-### Branches and releases
-
-- `feature/<issue>-<slug>` is cut from `develop` and squash-merged back.
-- `trunk` holds releases. Only the owner merges into it.
-
-1. `/release` opens a PR from `develop` into `trunk`.
-2. The owner merges it with a merge commit.
-3. `/release` again: the docs engineer writes the user-facing changelog and the developer publishes the GitHub release with it.
-
-A review approval is a PR comment ending in `Verdict: APPROVED`, because GitHub does not let an account approve its own PR.
+- Before deploying to Laravel Cloud, or behind any other proxy, check the proxy chain: which proxies are trusted, and that `$request->ip()` is the caller's address. A proxy's address would put all callers in one allowance, and an address the caller can choose (test with a forged `X-Forwarded-For`) would avoid the limit.
+- Use HTTPS everywhere outside localhost. The API token, feed links and email addresses are sent in requests.
+- Set `APP_ENV` to something other than `local`; `/horizon` then answers 403. Set `APP_DEBUG=false`.
+- Never expose a `local` install through a tunnel or reverse proxy, for example to reach the API. One that rewrites `Host` to `localhost` publishes the Horizon dashboard too.
+- Restrict outbound traffic from the app and the worker. The feed address check cannot detect the server's own public IP, internal networks on public ranges, or network-specific NAT64 or ISATAP prefixes.
+- Limit the request body size at the web server: bodies are read before the rate limit and the token check.
+- Access logs record query strings.
+- Set the trusted hosts, because pagination links repeat the request's `Host` header. In `bootstrap/app.php`, inside `withMiddleware`, add `$middleware->trustHosts(at: ['^app\.example\.com$'], subdomains: false);` with your own host name. It is inactive when `APP_ENV=local` and in tests, so it does not protect a local dashboard.
+- Keep Redis and MySQL private, never publicly reachable, with strong, unique credentials and a database user that is not root. `compose.yaml` and `.env.example` give Redis no password and MySQL the password `password`. Whoever can write to Redis can inject queued jobs and so run code.
+- Use one `APP_KEY` per deployment, keep it secret and back it up apart from the database: without it the stored feed links cannot be read. When you rotate it, keep the old key in `APP_PREVIOUS_KEYS`.
+- Set `zend.exception_ignore_args=On` for both web and command-line PHP, or an exception trace from outside the queue workers can log a feed link.
+- Serve only the `public/` directory.
+- Make a new random `API_TOKEN` for each deployment. It gives full control, including over where conflict emails go.
+- Host email addresses are stored in the database as plain text.
