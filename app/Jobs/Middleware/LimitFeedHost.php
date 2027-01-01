@@ -83,7 +83,8 @@ class LimitFeedHost
 
     private function host(#[\SensitiveParameter] string $url): string
     {
-        return strtolower((new Uri($url))->getHost());
+        // `example.com.` is the same host as `example.com`.
+        return rtrim(strtolower((new Uri($url))->getHost()), '.');
     }
 
     /**

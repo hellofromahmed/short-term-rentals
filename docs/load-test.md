@@ -32,7 +32,7 @@ After run 1 there were 1500 active bookings. After run 2 every booking row was i
 
 - **The limit sets the duration.** A sync takes about 17 ms, so without a limit 3 workers would finish 500 of them in seconds. With 10 per 10 s, the 300 feeds of `host-1` need 30 windows, at least 290 s.
 - **The rate stays under the limit.** A window is fixed, not sliding, so a sliding 10 s can cross two windows and hold up to 20 requests. The most seen was 19.
-- **A busy host gets about 0.8 requests/s, not 1.** Its requests came in 30 groups, about 12.8 s apart on average (10.1 s to 18.2 s). The likely reason, not measured, is that a window starts with the first sync to reach it, and released jobs come back after whole seconds. So plan for about 2,900 feeds per host in an hour at the default, less than the 3,600 the limit allows.
+- **A busy host gets about 0.8 requests/s, not 1.** Its requests came in 30 groups, about 12.8 s apart on average (10.1 s to 18.2 s). A likely cause, not measured, is Horizon's default worker sleep of 3 s, which `config/horizon.php` does not change: an idle worker may pick up a released job up to 3 s after it is due. A window also starts with the first sync to reach it, and released jobs come back after whole seconds. So plan for about 2,900 feeds per host in an hour at the default, less than the 3,600 the limit allows.
 - **Other hosts are not held behind the busy one.** Each had 50 feeds, over its own limit, and finished in about a minute.
 - **Releases are normal.** All but the first 10 feeds of each host waited. A release is not an attempt, so nothing was given up.
 - **`conflicts` keeps up.** Its one worker fell at most 50 jobs behind, and the queue was empty at the first sample (about 1 s later) after its last backlog.
