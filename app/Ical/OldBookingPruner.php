@@ -68,44 +68,81 @@ class OldBookingPruner
                 return;
             }
 
-            // MySQL waits 50 seconds for a locked row by default. SQLite has no such setting.
-            if (DB::getDriverName() === 'mysql') {
-                DB::statement('SET SESSION innodb_lock_wait_timeout = '.self::LOCK_WAIT_SECONDS);
-            }
+            $previousLockWait = $this->lowerLockWait();
 
-            // One attempt: whatever it could not do is left for the next sync.
-            $propertyWasLocked = DB::transaction(
-                fn (): bool => $this->removeBatch($feedId, $propertyId, $urlHash, $syncedAt, $presentUids),
-            );
+            try {
+                // One attempt: whatever it could not do is left for the next sync.
+                $propertyWasLocked = DB::transaction(
+                    fn (): bool => $this->removeBatch($feedId, $propertyId, $urlHash, $syncedAt, $presentUids),
+                );
+            } finally {
+                $this->restoreLockWait($previousLockWait, $feedId);
+            }
 
             // Another sync or conflict detection holds the property, which is expected.
             if ($propertyWasLocked) {
                 Log::info('Old bookings were not removed: the property is locked.', ['feed_id' => $feedId]);
             }
         } catch (Throwable $exception) {
-            try {
-                $this->logSkippedRun($feedId, $exception);
-            } catch (Throwable) {
-                // A log that cannot be written must not fail the sync either.
-            }
+            $this->logFailure('Old bookings were not removed.', $feedId, $exception);
+        }
+    }
+
+    /**
+     * MySQL waits 50 seconds for a locked row by default. SQLite has no such setting.
+     *
+     * @return int|null the wait to restore, or null if there is none
+     */
+    private function lowerLockWait(): ?int
+    {
+        if (DB::getDriverName() !== 'mysql') {
+            return null;
+        }
+
+        $previous = (int) DB::scalar('SELECT @@SESSION.innodb_lock_wait_timeout');
+
+        DB::statement('SET SESSION innodb_lock_wait_timeout = '.self::LOCK_WAIT_SECONDS);
+
+        return $previous;
+    }
+
+    /**
+     * The connection goes on to sync other feeds, which must not keep the short wait. Never throws: a
+     * failure here says nothing about the clean-up, and must not hide why that failed.
+     */
+    private function restoreLockWait(?int $seconds, int $feedId): void
+    {
+        if ($seconds === null) {
+            return;
+        }
+
+        try {
+            DB::statement('SET SESSION innodb_lock_wait_timeout = '.$seconds);
+        } catch (Throwable $exception) {
+            $this->logFailure('The lock wait was not restored after removing old bookings.', $feedId, $exception);
         }
     }
 
     /**
      * Never the message or the object: a query failure holds UIDs. The two error codes hold neither.
+     * Never throws.
      */
-    private function logSkippedRun(int $feedId, Throwable $exception): void
+    private function logFailure(string $message, int $feedId, Throwable $exception): void
     {
         [$sqlState, $driverCode] = ($exception instanceof PDOException ? $exception->errorInfo : null) ?? [null, null];
 
-        Log::warning('Old bookings were not removed.', [
-            'feed_id' => $feedId,
-            'exception' => $exception::class,
-            'sqlstate' => $sqlState,
-            'driver_code' => $driverCode,
-            'file' => $exception->getFile(),
-            'line' => $exception->getLine(),
-        ]);
+        try {
+            Log::warning($message, [
+                'feed_id' => $feedId,
+                'exception' => $exception::class,
+                'sqlstate' => $sqlState,
+                'driver_code' => $driverCode,
+                'file' => $exception->getFile(),
+                'line' => $exception->getLine(),
+            ]);
+        } catch (Throwable) {
+            // A log that cannot be written must not fail the sync either.
+        }
     }
 
     /**
