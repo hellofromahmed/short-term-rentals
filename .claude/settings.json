@@ -1,0 +1,8 @@
+{
+    "disableClaudeAiConnectors": true,
+    "permissions": {
+        "ask": [
+            "Bash(gh pr merge:*)"
+        ]
+    }
+}
