@@ -40,7 +40,7 @@ vendor/bin/sail artisan migrate
 
 The app is then on http://localhost:8000, and the local inbox for its email on http://localhost:8025. After that, `vendor/bin/sail up -d` starts everything and `vendor/bin/sail stop` stops it. `vendor/bin/sail logs queue` shows the worker output.
 
-The `queue` service runs Horizon, whose workers keep the app loaded. After changing code, run `vendor/bin/sail restart queue`, or they keep running the old version. After changing `.env`, run `vendor/bin/sail restart queue scheduler`. If you changed `APP_ENV`, run `vendor/bin/sail restart laravel.test queue scheduler` instead, because the web server keeps the value it started with. A change to `compose.yaml` needs `vendor/bin/sail up -d`, because `restart` does not apply it.
+The `queue` service runs Horizon, whose workers keep the app loaded. After changing code, run `vendor/bin/sail restart queue`, or they keep running the old version. After changing `.env`, run `vendor/bin/sail restart queue scheduler`. If you changed `APP_ENV`, run `vendor/bin/sail restart laravel.test queue scheduler` instead, because the web server keeps the value it started with. A change to `compose.yaml`, or to a `.env` key it reads (such as `APP_PORT`), also needs `vendor/bin/sail up -d`, because `restart` does not apply it.
 
 All services come back by themselves after Docker or the computer restarts. `vendor/bin/sail stop` is the off switch: what you stopped stays off until the next `vendor/bin/sail up -d`. This needs Docker itself to start at boot; if it does not, start Docker and, should the services not return, run `vendor/bin/sail up -d`.
 
