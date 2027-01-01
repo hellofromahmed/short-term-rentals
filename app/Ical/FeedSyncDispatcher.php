@@ -7,6 +7,7 @@ use App\Models\Feed;
 use Illuminate\Bus\UniqueLock;
 use Illuminate\Contracts\Cache\Repository as Cache;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\LazyCollection;
 use Throwable;
 
@@ -71,8 +72,17 @@ class FeedSyncDispatcher
             foreach ($jobs as $job) {
                 try {
                     $lock->release($job);
-                } catch (Throwable) {
+                } catch (Throwable $releaseException) {
                     // The push failure is what the caller must see. This lock runs out by itself.
+                    try {
+                        // Never the message or the object: either can hold a secret.
+                        Log::warning('Releasing a feed sync lock failed.', [
+                            'feed_id' => $job->feedId,
+                            'exception' => $releaseException::class,
+                        ]);
+                    } catch (Throwable) {
+                        // A failing logger must not stop the other releases.
+                    }
                 }
             }
 

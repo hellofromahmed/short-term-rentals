@@ -16,7 +16,10 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use LogicException;
 use Mockery;
+use PHPUnit\Framework\Attributes\TestWith;
 use RuntimeException;
 use Tests\BuildsCalendars;
 use Tests\TestCase;
@@ -127,9 +130,23 @@ class FeedSyncDispatcherTest extends TestCase
         }
     }
 
-    public function test_a_lock_release_that_fails_neither_hides_the_push_failure_nor_stops_the_others(): void
+    #[TestWith([false], 'the logger works')]
+    #[TestWith([true], 'the logger throws')]
+    public function test_a_failed_lock_release_is_logged_and_keeps_the_push_failure(bool $loggerThrows): void
     {
-        $this->feeds(2);
+        $feeds = $this->feeds(2);
+
+        foreach ($feeds as $feed) {
+            $warning = Log::shouldReceive('warning')->once()->with('Releasing a feed sync lock failed.', [
+                'feed_id' => $feed->id,
+                'exception' => LogicException::class,
+            ]);
+
+            if ($loggerThrows) {
+                $warning->andThrow(new RuntimeException('The log is down.'));
+            }
+        }
+
         $releases = 0;
         $lock = Mockery::mock(Lock::class);
         $lock->shouldReceive('get')->andReturnTrue();
@@ -137,7 +154,7 @@ class FeedSyncDispatcherTest extends TestCase
         $lock->shouldReceive('release')->andReturnUsing(function () use (&$releases): never {
             $releases++;
 
-            throw new RuntimeException('The cache is down.');
+            throw new LogicException('The cache is down.');
         });
         $cache = Mockery::mock(Cache::class, LockProvider::class);
         $cache->shouldReceive('getStore')->andReturn(app(ArrayStore::class));
