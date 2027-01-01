@@ -69,7 +69,11 @@ class FeedSyncDispatcher
             }
         } catch (Throwable $exception) {
             foreach ($jobs as $job) {
-                $lock->release($job);
+                try {
+                    $lock->release($job);
+                } catch (Throwable) {
+                    // The push failure is what the caller must see. This lock runs out by itself.
+                }
             }
 
             throw $exception;

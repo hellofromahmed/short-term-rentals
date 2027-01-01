@@ -7,12 +7,16 @@ use App\Jobs\SyncFeed;
 use App\Models\Feed;
 use App\Models\Property;
 use Illuminate\Bus\UniqueLock;
+use Illuminate\Cache\ArrayStore;
+use Illuminate\Contracts\Cache\Lock;
+use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\Repository as Cache;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Mockery;
 use RuntimeException;
 use Tests\BuildsCalendars;
 use Tests\TestCase;
@@ -120,6 +124,63 @@ class FeedSyncDispatcherTest extends TestCase
 
         foreach ($feeds as $feed) {
             $this->assertTrue($lock->acquire(new SyncFeed($feed->id)));
+        }
+    }
+
+    public function test_a_lock_release_that_fails_neither_hides_the_push_failure_nor_stops_the_others(): void
+    {
+        $this->feeds(2);
+        $releases = 0;
+        $lock = Mockery::mock(Lock::class);
+        $lock->shouldReceive('get')->andReturnTrue();
+        $lock->shouldReceive('owner')->andReturn('owner');
+        $lock->shouldReceive('release')->andReturnUsing(function () use (&$releases): never {
+            $releases++;
+
+            throw new RuntimeException('The cache is down.');
+        });
+        $cache = Mockery::mock(Cache::class, LockProvider::class);
+        $cache->shouldReceive('getStore')->andReturn(app(ArrayStore::class));
+        $cache->shouldReceive('lock', 'restoreLock')->andReturn($lock);
+        Bus::shouldReceive('batch')->andThrow(new RuntimeException('The queue is down.'));
+
+        try {
+            (new FeedSyncDispatcher($cache))->dispatch(Feed::query()->lazyById());
+            $this->fail('The push succeeded.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('The queue is down.', $exception->getMessage());
+        }
+
+        $this->assertSame(2, $releases);
+    }
+
+    public function test_a_later_batch_that_fails_leaves_the_earlier_batch_queued_with_its_locks(): void
+    {
+        config(['queue.default' => 'database']);
+        $ids = $this->feeds(150)->pluck('id');
+        $insert = 'insert into '.DB::getQueryGrammar()->wrapTable('jobs');
+        $pushes = 0;
+        DB::beforeExecuting(function (string $query) use ($insert, &$pushes): void {
+            if (str_starts_with($query, $insert) && ++$pushes === 2) {
+                throw new RuntimeException('The queue is down.');
+            }
+        });
+
+        try {
+            app(FeedSyncDispatcher::class)->dispatch(Feed::query()->lazyById());
+            $this->fail('The push succeeded.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame('The queue is down.', $exception->getMessage());
+        }
+
+        $this->assertDatabaseCount('jobs', 100);
+        $this->assertDatabaseCount('job_batches', 1);
+        $this->assertSame(100, (int) DB::table('job_batches')->value('total_jobs'));
+        $lock = new UniqueLock(app(Cache::class));
+
+        foreach ($ids as $position => $id) {
+            // Free only for the feeds of the batch that failed.
+            $this->assertSame($position >= 100, $lock->acquire(new SyncFeed($id)));
         }
     }
 

@@ -14,6 +14,7 @@ use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\RateLimiter;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Tests\BuildsCalendars;
@@ -82,6 +83,20 @@ class FeedHostLimitTest extends TestCase
 
         $this->assertSame('next window', end($admitted));
         $job->assertNotReleased();
+    }
+
+    public function test_a_host_with_a_trailing_dot_shares_the_bucket_of_the_host(): void
+    {
+        $plain = $this->feed('https://'.self::HOST.'/1.ics');
+        $dotted = $this->feed('https://'.self::HOST.'./2.ics');
+
+        foreach ([$plain, $dotted] as $feed) {
+            $job = (new SyncFeed($feed->id))->withFakeQueueInteractions();
+            app(LimitFeedHost::class)->handle($job, fn () => null);
+        }
+
+        $key = 'feed-host:'.hash_hmac('sha256', self::HOST, (string) config('app.key'));
+        $this->assertSame(2, RateLimiter::attempts($key));
     }
 
     public function test_the_delay_is_never_over_300_seconds(): void
