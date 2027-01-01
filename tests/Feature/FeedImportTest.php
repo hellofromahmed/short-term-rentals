@@ -1077,6 +1077,77 @@ class FeedImportTest extends TestCase
         $this->assertSame($isMysql, str_ends_with($cleanUp[1], 'for update'));
     }
 
+    #[DataProvider('cleanUpOutcomes')]
+    public function test_the_clean_up_shortens_the_lock_wait_only_while_it_runs(bool $cleanUpFails): void
+    {
+        $this->requireMysql();
+        $feed = $this->feed();
+        $this->fillPast($feed, 10001);
+        // Neither MySQL's default nor the clean-up's own wait.
+        DB::statement('SET SESSION innodb_lock_wait_timeout = 47');
+        $during = null;
+        DB::beforeExecuting(function (string $query) use (&$during, $cleanUpFails): void {
+            if (str_starts_with($query, 'delete') && str_contains($query, 'bookings')) {
+                $during = $this->lockWait();
+
+                if ($cleanUpFails) {
+                    throw new RuntimeException('secret-marker');
+                }
+            }
+        });
+
+        $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
+
+        $this->assertSame(3, $during);
+        $this->assertSame(47, $this->lockWait());
+        $this->assertSame($cleanUpFails ? 10002 : 10001, $feed->bookings()->count());
+    }
+
+    /**
+     * @return array<string, array{bool}>
+     */
+    public static function cleanUpOutcomes(): array
+    {
+        return ['it succeeds' => [false], 'it throws' => [true]];
+    }
+
+    public function test_a_lock_wait_that_cannot_be_restored_is_not_reported_as_a_failed_clean_up(): void
+    {
+        $this->requireMysql();
+        Log::spy();
+        $feed = $this->feed();
+        $this->fillPast($feed, 10001);
+        $changes = 0;
+        DB::beforeExecuting(function (string $query) use (&$changes): void {
+            // The first change lowers the wait, the second restores it.
+            if (str_starts_with($query, 'SET SESSION innodb_lock_wait_timeout') && ++$changes === 2) {
+                throw new RuntimeException('secret-marker');
+            }
+        });
+
+        $this->import($feed, self::calendar(self::stay('new@example.test', '20270401', '20270402')));
+
+        $this->assertSame(10001, $feed->bookings()->count());
+        Log::shouldHaveReceived('warning')->once()->withArgs(
+            fn (string $message, array $context): bool => $message
+                    === 'The lock wait was not restored after removing old bookings.'
+                && $context['feed_id'] === $feed->id
+                && ! str_contains(json_encode($context), 'secret-marker'),
+        );
+    }
+
+    private function requireMysql(): void
+    {
+        if (DB::getDriverName() !== 'mysql') {
+            $this->markTestSkipped('SQLite has no lock wait.');
+        }
+    }
+
+    private function lockWait(): int
+    {
+        return (int) DB::scalar('SELECT @@SESSION.innodb_lock_wait_timeout');
+    }
+
     private function feed(string $timezone = 'Europe/Athens'): Feed
     {
         return Feed::factory()->for(Property::factory()->state(['timezone' => $timezone]))->create();
