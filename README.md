@@ -48,7 +48,7 @@ All services come back by themselves after Docker or the computer restarts. `ven
 
 ### Updating
 
-Install the packages before anything restarts, and copy any new keys from `.env.example` into your `.env`:
+With the stack running (`vendor/bin/sail up -d` starts it if you stopped it), install the packages before anything restarts, and copy any new keys from `.env.example` into your `.env`:
 
 ```bash
 git pull

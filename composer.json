@@ -3,7 +3,7 @@
     "name": "hellofromahmed/short-term-rentals",
     "type": "project",
     "description": "Imports the iCal feeds of a short-term rental, detects double bookings and emails the host.",
-    "keywords": ["laravel", "framework"],
+    "keywords": ["ical", "calendar", "short-term-rentals", "double-booking"],
     "license": "MIT",
     "require": {
         "php": "^8.4.1",
