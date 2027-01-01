@@ -19,6 +19,7 @@ Latest Laravel, MySQL, Redis queues, Horizon, Pest or PHPUnit, sabre/vobject for
 
 ## Data
 - properties: name, timezone, email (optional), conflicts_emailed_at, checks_paused_at, checks_paused_notified_at
+- Host email addresses are stored as plain text in version 1 (owner decision); feed URLs are encrypted
 - feeds: property_id, url (encrypted), url_hash (SHA-256 of the trimmed URL), last_synced_at, last_error, etag; unique (property_id, url_hash)
 - bookings: feed_id, uid, starts_on, ends_on (exclusive), cancelled_at; unique (feed_id, uid)
 - conflicts: booking_a_id, booking_b_id, notified_at, resolved_at
