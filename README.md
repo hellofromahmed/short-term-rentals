@@ -40,7 +40,7 @@ vendor/bin/sail artisan migrate
 
 The app is then on http://localhost:8000, and the local inbox for its email on http://localhost:8025. After that, `vendor/bin/sail up -d` starts everything and `vendor/bin/sail stop` stops it. `vendor/bin/sail logs queue` shows the worker output.
 
-The `queue` service runs Horizon, whose workers keep the app loaded. After changing code, run `vendor/bin/sail restart queue`, or they keep running the old version. After changing `.env`, run `vendor/bin/sail restart queue scheduler`. A change to `compose.yaml` needs `vendor/bin/sail up -d`, because `restart` does not apply it.
+The `queue` service runs Horizon, whose workers keep the app loaded. After changing code, run `vendor/bin/sail restart queue`, or they keep running the old version. After changing `.env`, run `vendor/bin/sail restart queue scheduler`. If you changed `APP_ENV`, run `vendor/bin/sail restart laravel.test queue scheduler` instead, because the web server keeps the value it started with. A change to `compose.yaml` needs `vendor/bin/sail up -d`, because `restart` does not apply it.
 
 All services come back by themselves after Docker or the computer restarts. `vendor/bin/sail stop` is the off switch: what you stopped stays off until the next `vendor/bin/sail up -d`. This needs Docker itself to start at boot; if it does not, start Docker and, should the services not return, run `vendor/bin/sail up -d`.
 
@@ -72,7 +72,7 @@ The single `conflicts` process means a property is never checked while an email 
 
 The dashboard is at http://localhost:8000/horizon. It shows the workers, the waiting and finished jobs and the failed jobs, which you can retry there.
 
-- There is no login. It answers only when `APP_ENV=local` **and** you open it as `localhost`, `127.0.0.1` or `[::1]`; every other request gets 403. This stops a web page from reaching it under a name of its own, but it is **not authentication**: with `APP_ENV=local`, anything that can reach the app port and send `Host: localhost` can read job payloads and exception text, retry jobs and edit monitored tags, and the API token does not protect it. With any other `APP_ENV`, `/horizon` answers 403. See [deployment notes](#deployment-notes).
+- There is no login. It answers only when `APP_ENV=local` **and** you open it as `localhost`, `127.0.0.1` or `[::1]`; every other request gets 403. This stops a web page from reaching it under a name of its own, but it is **not authentication**: with `APP_ENV=local`, anything that can reach the app port and send `Host: localhost` can read job payloads and exception text, retry jobs and edit monitored tags, and the API token does not protect it. With any other `APP_ENV`, `/horizon` answers 403, in Sail once [`laravel.test` is restarted](#first-run). See [deployment notes](#deployment-notes).
 - A retry from the dashboard leaves the job's row in `vendor/bin/sail artisan queue:failed`. `vendor/bin/sail artisan queue:retry` removes that row, but the dashboard keeps its own entry. The two lists can differ for up to 7 days, and a job can be retried twice, which is safe: running a job again changes nothing that is already done.
 - Horizon keeps job payloads and exception text in Redis for up to 7 days. Jobs carry only IDs.
 - The dashboard page loads a font stylesheet from `fonts.bunny.net`.
@@ -314,7 +314,7 @@ Nothing is deployed, and `compose.yaml` is for development only. Before you run 
 
 - Before deploying to Laravel Cloud, or behind any other proxy, check the proxy chain: which proxies are trusted, and that `$request->ip()` is the caller's address. A proxy's address would put all callers in one allowance, and an address the caller can choose (test with a forged `X-Forwarded-For`) would avoid the limit.
 - Use HTTPS everywhere outside localhost. The API token, feed links and email addresses are sent in requests.
-- Set `APP_ENV` to something other than `local`; `/horizon` then answers 403. Set `APP_DEBUG=false`.
+- Set `APP_ENV` to something other than `local`; `/horizon` then answers 403 (in Sail, once [`laravel.test` is restarted](#first-run)). Set `APP_DEBUG=false`.
 - Never expose a `local` install through a tunnel or reverse proxy, for example to reach the API. One that rewrites `Host` to `localhost` publishes the Horizon dashboard too.
 - Restrict outbound traffic from the app and the worker. The feed address check cannot detect the server's own public IP, internal networks on public ranges, or network-specific NAT64 or ISATAP prefixes.
 - Limit the request body size at the web server: bodies are read before the rate limit and the token check.
